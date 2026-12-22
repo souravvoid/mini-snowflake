@@ -1,0 +1,18 @@
+# AGENTS.md
+
+## Toolchain
+- Use `uv` (Python pinned to 3.12 in `.python-version`; `uv.lock` is the resolved source of truth).
+- `pyproject.toml` sets `[tool.uv] package = false`: this repo is **not** an installable package. `pytest` sets `pythonpath = ["."]`, so imports resolve from the repo root (e.g. `from app.main import app`).
+- System `python3` is 3.15; `.python-version` pins 3.12 for `uv`. Always run via `uv run` so commands use `.venv` (Python 3.12.15) and locked deps.
+
+## Layout and architecture
+- Real entrypoint is `app.main:app` (FastAPI; currently only `GET /health`). There is no `src/` package.
+- `sqlalchemy`, `alembic`, `psycopg[binary]`, and `pydantic-settings` are pre-installed for a later PostgreSQL demo; there are no models, DB settings, migrations, or Alembic config yet, and `.env.example` is only a placeholder.
+- Per `README.md`, the Snowflake ID generator must stay independent of the HTTP API and database integrations; the generator itself is not implemented yet.
+
+## Commands
+- Dev server: `uv run uvicorn app.main:app --reload`
+- Single test / all tests: `uv run pytest tests/test_health.py -v` / `uv run pytest -v`
+- Coverage: `uv run pytest --cov=app --cov-report=term-missing`
+- Lint and format check: `uv run ruff check .` and `uv run ruff format --check .`
+- Ruff config (`pyproject.toml`): line-length 88, rules `E,F,I,UP`, double quotes.
