@@ -114,6 +114,22 @@ Interpretation:
 - **Per-worker throughput ceiling:** 4096 IDs/ms (~4.096M/s).
 - **HTTP benchmark excludes TCP/Uvicorn/network**; it is an in-process ASGI
   measurement.
+- **Not secured for untrusted networks:** there is no authentication,
+  authorization, CORS restriction, TLS, or rate limiting. `docker-compose.yml`
+  and `Settings` use local development credentials (`mini`/`mini`). Treat this
+  as a local learning service only.
+
+### Security posture (what is actually implemented)
+
+Following the `personal-engineering-playbook` security baseline, the repo has:
+server-side input validation (`Query`, Pydantic, `decode()`), `SecretStr` DB DSN,
+generic logged 500 responses with no stack traces or internal paths in replies,
+parameterized ORM queries, a database uniqueness constraint, gitignored `.env`,
+and locked dependencies (`uv.lock`). No vulnerability scanner or auth mechanism
+is configured, and no production security claim is made. Note also that
+`created_at` uses UTC-naive `TIMESTAMP WITHOUT TIME ZONE` because the project
+brief specifies `created_at TIMESTAMP`, diverging from the playbook's default
+of timezone-aware timestamps.
 
 ## Future improvements
 

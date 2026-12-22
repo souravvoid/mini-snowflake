@@ -146,4 +146,5 @@ PostgreSQL is reachable at `MINI_SNOWFLAKE_DATABASE_URL`.
 - [Clock rollback and restart safety](docs/clock-handling.md)
 - [API reference](docs/api-reference.md)
 - [Design decisions, test methodology, benchmark results, and limitations](docs/design-decisions.md)
+- Engineering standards: [personal-engineering-playbook](https://github.com/souravvoid/personal-engineering-playbook)
 
