@@ -31,12 +31,14 @@ testing, coverage, API test requests, and linting/formatting.
 ## Project structure
 
 ```text
-app/            FastAPI application (entrypoint: app.main:app)
-app/core/       Snowflake generator (pure stdlib, no HTTP/DB imports)
+app/main.py     FastAPI routes, DI singletons, exception handlers
+app/config.py   pydantic-settings environment configuration
+app/schemas.py  Pydantic response models
+app/core/       Snowflake generator + local state (pure stdlib, no HTTP/DB imports)
 tests/          pytest suite
 pyproject.toml  project metadata, dependencies, Ruff and pytest config
 uv.lock         locked dependency resolution (commit this)
-.env.example    placeholder for local environment settings
+.env.example    documented optional environment variables
 ```
 
 Because `[tool.uv] package = false`, this is not an installable package: `pytest`
@@ -49,7 +51,7 @@ adds the repository root to `pythonpath`, so imports use `from app.main import a
 uv run uvicorn app.main:app --reload
 ```
 
-The initial `GET /health` endpoint confirms that the FastAPI application starts.
+`GET /health` confirms that the FastAPI application starts.
 
 ## Check
 
@@ -86,4 +88,20 @@ decoded = generator.decode(id_)
 - **Clock rollback:** `max_rollback_ms=5` by default — rollbacks up to 5 ms wait for the clock to catch up; larger rollbacks raise `ClockRollbackError` (`0` = strict rejection). IDs are never generated from an older timestamp.
 - **Restart safety:** pass `state_store=FileTimestampStore(Path(...))` to persist the high-water absolute Unix ms via `fsync` + atomic `os.replace`. On restart, generation waits until the clock is strictly beyond the persisted timestamp; state is saved only when the timestamp advances (at most once per ms). This is local-disk state for one worker on one host, not multi-host recovery, worker leases, or fencing.
 
-PostgreSQL, HTTP endpoints, and benchmarks are not implemented yet.
+## HTTP API
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/health` | Liveness check (`{"status": "ok"}`) |
+| GET | `/id` | Generate one ID |
+| POST | `/ids?n=1000` | Generate `n` IDs (`1 <= n <= 100000`) |
+| GET | `/id/{id}/decode` | Decode an ID into bit fields and UTC `created_at` |
+| GET | `/stats` | Snapshot of generator config and counters |
+
+`app/main.py` exposes one process-wide generator via `@lru_cache` + `Depends`.
+Environment variables use the `MINI_SNOWFLAKE_` prefix (see `.env.example`):
+`WORKER_ID`, `EPOCH_MS`, `MAX_ROLLBACK_MS`, `STATE_PATH`.
+Errors: 422 for invalid request parameters, 400 for invalid IDs to decode,
+503 for clock rollback/overflow, 500 for corrupt persisted state.
+
+PostgreSQL integration and benchmarks are not implemented yet.

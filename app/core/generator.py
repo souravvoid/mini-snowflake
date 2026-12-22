@@ -62,6 +62,19 @@ class DecodedID:
     sequence: int
 
 
+@dataclass(frozen=True, slots=True)
+class GeneratorStats:
+    """Point-in-time snapshot of one generator's configuration and state."""
+
+    worker_id: int
+    epoch_ms: int
+    max_rollback_ms: int
+    last_timestamp_ms: int | None
+    sequence: int
+    generated_count: int
+    stateful: bool
+
+
 def decode(id_: int, *, epoch_ms: int = DEFAULT_EPOCH_MS) -> DecodedID:
     """Extract timestamp, worker ID, and sequence from a Snowflake ID."""
     if isinstance(id_, bool) or not isinstance(id_, int):
@@ -129,6 +142,7 @@ class SnowflakeGenerator:
         self._lock = threading.Lock()
         self._last_timestamp_ms = -1
         self._sequence = 0
+        self._generated_count = 0
         self._must_advance = False
 
         if state_store is not None:
@@ -205,6 +219,7 @@ class SnowflakeGenerator:
                 self._sequence = 0
 
             self._last_timestamp_ms = timestamp_ms
+            self._generated_count += 1
             if self._state_store is not None and timestamp_ms > previous_timestamp_ms:
                 self._state_store.save(self.epoch_ms + timestamp_ms)
             return (
@@ -216,3 +231,18 @@ class SnowflakeGenerator:
     def decode(self, id_: int) -> DecodedID:
         """Decode an ID using this generator's configured epoch."""
         return decode(id_, epoch_ms=self.epoch_ms)
+
+    def stats(self) -> GeneratorStats:
+        """Return a consistent snapshot of this generator's state."""
+        with self._lock:
+            return GeneratorStats(
+                worker_id=self.worker_id,
+                epoch_ms=self.epoch_ms,
+                max_rollback_ms=self.max_rollback_ms,
+                last_timestamp_ms=(
+                    self._last_timestamp_ms if self._last_timestamp_ms >= 0 else None
+                ),
+                sequence=self._sequence,
+                generated_count=self._generated_count,
+                stateful=self._state_store is not None,
+            )
