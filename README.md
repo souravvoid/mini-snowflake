@@ -81,6 +81,9 @@ decoded = generator.decode(id_)
 ```
 
 `worker_id` must be unique among simultaneously active generators (0..1023).
-`clock` and `sleep` are injectable for deterministic tests. A clock moving
-backwards raises `ClockRollbackError`; tolerant rollback and restart persistence
-come in later phases. PostgreSQL, HTTP endpoints, and benchmarks are not implemented yet.
+`clock` and `sleep` are injectable for deterministic tests.
+
+- **Clock rollback:** `max_rollback_ms=5` by default — rollbacks up to 5 ms wait for the clock to catch up; larger rollbacks raise `ClockRollbackError` (`0` = strict rejection). IDs are never generated from an older timestamp.
+- **Restart safety:** pass `state_store=FileTimestampStore(Path(...))` to persist the high-water absolute Unix ms via `fsync` + atomic `os.replace`. On restart, generation waits until the clock is strictly beyond the persisted timestamp; state is saved only when the timestamp advances (at most once per ms). This is local-disk state for one worker on one host, not multi-host recovery, worker leases, or fencing.
+
+PostgreSQL, HTTP endpoints, and benchmarks are not implemented yet.

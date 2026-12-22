@@ -8,6 +8,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from app.core.state import TimestampStore
+
 TIMESTAMP_BITS = 41
 WORKER_ID_BITS = 10
 SEQUENCE_BITS = 12
@@ -21,6 +23,7 @@ WORKER_ID_SHIFT = SEQUENCE_BITS
 TIMESTAMP_SHIFT = WORKER_ID_SHIFT + WORKER_ID_BITS  # 22
 
 DEFAULT_EPOCH_MS = 1_700_000_000_000  # 2023-11-14T22:13:20Z
+DEFAULT_MAX_ROLLBACK_MS = 5
 MAX_ID = (1 << 63) - 1
 UNIX_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -97,6 +100,8 @@ class SnowflakeGenerator:
         epoch_ms: int = DEFAULT_EPOCH_MS,
         clock: Callable[[], int] = _system_time_ms,
         sleep: Callable[[float], None] = time.sleep,
+        max_rollback_ms: int = DEFAULT_MAX_ROLLBACK_MS,
+        state_store: TimestampStore | None = None,
     ) -> None:
         if isinstance(worker_id, bool) or not isinstance(worker_id, int):
             raise InvalidWorkerIdError("worker_id must be an int")
@@ -108,18 +113,43 @@ class SnowflakeGenerator:
             raise InvalidEpochError("epoch_ms must be a non-negative int")
         if epoch_ms > clock():
             raise InvalidEpochError("epoch_ms cannot be in the future")
+        if (
+            isinstance(max_rollback_ms, bool)
+            or not isinstance(max_rollback_ms, int)
+            or max_rollback_ms < 0
+        ):
+            raise ValueError("max_rollback_ms must be a non-negative int")
 
         self.worker_id = worker_id
         self.epoch_ms = epoch_ms
+        self.max_rollback_ms = max_rollback_ms
         self._clock = clock
         self._sleep = sleep
+        self._state_store = state_store
         self._lock = threading.Lock()
         self._last_timestamp_ms = -1
         self._sequence = 0
+        self._must_advance = False
+
+        if state_store is not None:
+            persisted_unix_ms = state_store.load()
+            if persisted_unix_ms is not None:
+                self._last_timestamp_ms = persisted_unix_ms - epoch_ms
+                self._must_advance = True
 
     def _current_time_ms(self) -> int:
         """Return milliseconds elapsed since the configured epoch."""
         return self._clock() - self.epoch_ms
+
+    def _validate_timestamp(self, timestamp_ms: int) -> int:
+        """Reject relative timestamps outside the 41-bit range."""
+        if timestamp_ms < 0:
+            raise InvalidTimestampError("clock returned a timestamp before the epoch")
+        if timestamp_ms > MAX_TIMESTAMP:
+            raise InvalidTimestampError(
+                "timestamp exceeds 41-bit range; adjust epoch_ms"
+            )
+        return timestamp_ms
 
     def _wait_next_millis(self, last_timestamp_ms: int) -> int:
         """Wait until the clock advances strictly past last_timestamp_ms."""
@@ -129,32 +159,54 @@ class SnowflakeGenerator:
             timestamp_ms = self._current_time_ms()
         return timestamp_ms
 
+    def _handle_rollback(self, timestamp_ms: int) -> int:
+        """Wait for small rollbacks to catch up; reject larger ones."""
+        rollback_ms = self._last_timestamp_ms - timestamp_ms
+        if rollback_ms > self.max_rollback_ms:
+            raise ClockRollbackError(
+                f"clock moved backwards by {rollback_ms} ms "
+                f"(max tolerated: {self.max_rollback_ms} ms)"
+            )
+        while timestamp_ms < self._last_timestamp_ms:
+            self._sleep(0.001)
+            timestamp_ms = self._current_time_ms()
+            rollback_ms = self._last_timestamp_ms - timestamp_ms
+            if rollback_ms > self.max_rollback_ms:
+                raise ClockRollbackError(
+                    f"clock moved backwards by {rollback_ms} ms "
+                    f"(max tolerated: {self.max_rollback_ms} ms)"
+                )
+        return timestamp_ms
+
     def generate(self) -> int:
         """Return the next unique, positive, time-sortable 63-bit integer ID."""
         with self._lock:
-            timestamp_ms = self._current_time_ms()
-            if timestamp_ms < 0:
-                raise InvalidTimestampError(
-                    "clock returned a timestamp before the epoch"
-                )
-            if timestamp_ms > MAX_TIMESTAMP:
-                raise InvalidTimestampError(
-                    "timestamp exceeds 41-bit range; adjust epoch_ms"
-                )
-            if timestamp_ms < self._last_timestamp_ms:
-                raise ClockRollbackError(
-                    f"clock moved backwards by "
-                    f"{self._last_timestamp_ms - timestamp_ms} ms"
+            previous_timestamp_ms = self._last_timestamp_ms
+            timestamp_ms = self._validate_timestamp(self._current_time_ms())
+
+            if self._must_advance:
+                if timestamp_ms <= self._last_timestamp_ms:
+                    timestamp_ms = self._validate_timestamp(
+                        self._wait_next_millis(self._last_timestamp_ms)
+                    )
+                self._must_advance = False
+            elif timestamp_ms < self._last_timestamp_ms:
+                timestamp_ms = self._validate_timestamp(
+                    self._handle_rollback(timestamp_ms)
                 )
 
             if timestamp_ms == self._last_timestamp_ms:
                 self._sequence = (self._sequence + 1) & MAX_SEQUENCE
                 if self._sequence == 0:
-                    timestamp_ms = self._wait_next_millis(self._last_timestamp_ms)
+                    timestamp_ms = self._validate_timestamp(
+                        self._wait_next_millis(self._last_timestamp_ms)
+                    )
             else:
                 self._sequence = 0
 
             self._last_timestamp_ms = timestamp_ms
+            if self._state_store is not None and timestamp_ms > previous_timestamp_ms:
+                self._state_store.save(self.epoch_ms + timestamp_ms)
             return (
                 (timestamp_ms << TIMESTAMP_SHIFT)
                 | (self.worker_id << WORKER_ID_SHIFT)
