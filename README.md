@@ -39,6 +39,8 @@ app/models.py   GeneratedRecord ORM model
 app/core/       Snowflake generator + local state (pure stdlib, no HTTP/DB imports)
 migrations/     Alembic migration history (alembic.ini at root)
 docker-compose.yml  local PostgreSQL 18 for development
+benchmarks/     throughput and latency measurements
+docs/           architecture, algorithm, clock handling, API, design decisions
 tests/          pytest suite
 pyproject.toml  project metadata, dependencies, Ruff and pytest config
 uv.lock         locked dependency resolution (commit this)
@@ -135,5 +137,13 @@ rollback/overflow, 500 for corrupt persisted state.
 `worker_id INTEGER`. The primary-key B-tree index enforces uniqueness at the
 database level as a backstop; `autoincrement=False` makes clear that IDs come
 from Snowflake, not PostgreSQL. `tests/test_db_integration.py` skips if no
-PostgreSQL is reachable at `MINI_SNOWFLAKE_DATABASE_URL`. Benchmarks are not
-implemented yet.
+PostgreSQL is reachable at `MINI_SNOWFLAKE_DATABASE_URL`.
+
+## Documentation
+
+- [Architecture and problem statement](docs/architecture.md)
+- [Snowflake bit layout, encoding, and decoding](docs/snowflake-algorithm.md)
+- [Clock rollback and restart safety](docs/clock-handling.md)
+- [API reference](docs/api-reference.md)
+- [Design decisions, test methodology, benchmark results, and limitations](docs/design-decisions.md)
+

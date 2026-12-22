@@ -6,6 +6,7 @@
 - System `python3` is 3.15; `.python-version` pins 3.12 for `uv`. Always run via `uv run` so commands use `.venv` (Python 3.12.15) and locked deps.
 
 ## Layout and architecture
+- `docs/` holds canonical design docs (architecture, snowflake algorithm, clock handling, API reference, design decisions/benchmark results); keep them in sync with code.
 - Real entrypoint is `app.main:app` (FastAPI: `/health`, `/id`, `POST /ids?n=1000`, `/id/{id}/decode`, `/stats`). `get_generator()` is `@lru_cache`-ed so one generator is shared per process. There is no `src/` package.
 - `pydantic-settings` (`app/config.py:get_settings`, `@lru_cache`) reads `MINI_SNOWFLAKE_*` env vars from `.env.example`. `docker-compose.yml` provides Postgres 18 on 5432; `alembic.ini` + `migrations/` hold revision `0001` creating `generated_records` (`id BIGINT PK`, `created_at TIMESTAMP`, `worker_id INTEGER`). `app/db.py` has cached engine + request-scoped session; `app/models.py` has `GeneratedRecord`; `POST /records/generate` inserts one row (409 on duplicate PK).
 - Per `README.md`, `app/core/generator.py` and `app/core/state.py` are stdlib-only and must stay independent of the HTTP/DB layers. Generator has injectable `clock`/`sleep`, `decode()`/`DecodedID`, `max_rollback_ms=5` (wait ≤5 ms, `ClockRollbackError` >5 ms), and optional `FileTimestampStore` for local high-water timestamp persistence.
