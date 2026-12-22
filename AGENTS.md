@@ -14,6 +14,7 @@
 - Dev server: `uv run uvicorn app.main:app --reload`
 - Single test / all tests: `uv run pytest tests/test_health.py -v` / `uv run pytest -v`
 - Coverage: `uv run pytest --cov=app --cov-report=term-missing`
+- Benchmark: `uv run python -m benchmarks.benchmark` (use `-m` so `app` imports resolve from repo root)
 - Lint and format check: `uv run ruff check .` and `uv run ruff format --check .`
 - Ruff config (`pyproject.toml`): line-length 88, rules `E,F,I,UP`, double quotes.
 - API tests override `app.dependency_overrides[get_generator]` with a zero-argument callable; FastAPI inspects the override's signature as dependencies.

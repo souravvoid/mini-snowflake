@@ -76,6 +76,18 @@ Tests inject fake clocks and never rely on real `sleep` durations. Scale tests i
 from ten independent workers. Set `MINI_SNOWFLAKE_DATABASE_URL` to run the
 PostgreSQL integration tests; they skip when no database is reachable.
 
+## Benchmark
+
+```bash
+uv run python -m benchmarks.benchmark
+uv run python -m benchmarks.benchmark --core-ids 200000 --http-requests 1000
+```
+
+Core `generate()` and FastAPI `GET /id` are measured separately with
+`time.perf_counter_ns()` and nearest-rank percentiles, with no state persistence
+enabled. The HTTP path uses FastAPI's in-process `TestClient` (ASGI stack only;
+no TCP, Uvicorn, or network), so those numbers are not end-to-end HTTP latency.
+
 ## Core generator
 
 `app/core/generator.py` is independent of FastAPI and SQLAlchemy (standard library
