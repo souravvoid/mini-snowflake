@@ -76,9 +76,11 @@ from app.core.generator import SnowflakeGenerator
 
 generator = SnowflakeGenerator(worker_id=1, epoch_ms=1_700_000_000_000)
 id_ = generator.generate()
+decoded = generator.decode(id_)
+# decoded.timestamp_ms, decoded.created_at (UTC), decoded.worker_id, decoded.sequence
 ```
 
 `worker_id` must be unique among simultaneously active generators (0..1023).
 `clock` and `sleep` are injectable for deterministic tests. A clock moving
 backwards raises `ClockRollbackError`; tolerant rollback and restart persistence
-come in later phases. ID decoding, PostgreSQL, and benchmarks are not implemented yet.
+come in later phases. PostgreSQL, HTTP endpoints, and benchmarks are not implemented yet.

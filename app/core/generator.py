@@ -5,6 +5,8 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
 TIMESTAMP_BITS = 41
 WORKER_ID_BITS = 10
@@ -19,6 +21,8 @@ WORKER_ID_SHIFT = SEQUENCE_BITS
 TIMESTAMP_SHIFT = WORKER_ID_SHIFT + WORKER_ID_BITS  # 22
 
 DEFAULT_EPOCH_MS = 1_700_000_000_000  # 2023-11-14T22:13:20Z
+MAX_ID = (1 << 63) - 1
+UNIX_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 class SnowflakeError(Exception):
@@ -39,6 +43,39 @@ class InvalidTimestampError(SnowflakeError):
 
 class ClockRollbackError(SnowflakeError):
     """Raised when the clock moves backwards relative to the last generated ID."""
+
+
+class InvalidIdError(SnowflakeError):
+    """Raised when an ID passed to decode() is not a positive 63-bit integer."""
+
+
+@dataclass(frozen=True, slots=True)
+class DecodedID:
+    """Bit fields recovered from a Snowflake ID."""
+
+    timestamp_ms: int
+    created_at: datetime
+    worker_id: int
+    sequence: int
+
+
+def decode(id_: int, *, epoch_ms: int = DEFAULT_EPOCH_MS) -> DecodedID:
+    """Extract timestamp, worker ID, and sequence from a Snowflake ID."""
+    if isinstance(id_, bool) or not isinstance(id_, int):
+        raise InvalidIdError("id_ must be an int")
+    if not 0 <= id_ <= MAX_ID:
+        raise InvalidIdError(f"id_ must be between 0 and {MAX_ID}")
+
+    timestamp_ms = id_ >> TIMESTAMP_SHIFT
+    worker_id = (id_ >> WORKER_ID_SHIFT) & MAX_WORKER_ID
+    sequence = id_ & MAX_SEQUENCE
+    created_at = UNIX_EPOCH_UTC + timedelta(milliseconds=epoch_ms + timestamp_ms)
+    return DecodedID(
+        timestamp_ms=timestamp_ms,
+        created_at=created_at,
+        worker_id=worker_id,
+        sequence=sequence,
+    )
 
 
 def _system_time_ms() -> int:
@@ -123,3 +160,7 @@ class SnowflakeGenerator:
                 | (self.worker_id << WORKER_ID_SHIFT)
                 | self._sequence
             )
+
+    def decode(self, id_: int) -> DecodedID:
+        """Decode an ID using this generator's configured epoch."""
+        return decode(id_, epoch_ms=self.epoch_ms)

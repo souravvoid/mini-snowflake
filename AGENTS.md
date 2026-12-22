@@ -8,7 +8,7 @@
 ## Layout and architecture
 - Real entrypoint is `app.main:app` (FastAPI; currently only `GET /health`). There is no `src/` package.
 - `sqlalchemy`, `alembic`, `psycopg[binary]`, and `pydantic-settings` are pre-installed for a later PostgreSQL demo; there are no models, DB settings, migrations, or Alembic config yet, and `.env.example` is only a placeholder.
-- Per `README.md`, `app/core/generator.py` is stdlib-only and must stay independent of the HTTP/DB layers. It takes injectable `clock`/`sleep` for deterministic tests and currently raises `ClockRollbackError` on any backwards clock; decoding and timestamp persistence are not implemented yet.
+- Per `README.md`, `app/core/generator.py` is stdlib-only and must stay independent of the HTTP/DB layers. It takes injectable `clock`/`sleep` for deterministic tests, exposes `decode()`/`DecodedID`, and currently raises `ClockRollbackError` on any backwards clock; timestamp persistence is not implemented yet.
 
 ## Commands
 - Dev server: `uv run uvicorn app.main:app --reload`
