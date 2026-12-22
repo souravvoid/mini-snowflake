@@ -133,7 +133,14 @@ def test_clock_before_epoch_raises() -> None:
 
 
 def test_clock_rollback_raises_and_does_not_emit_older_timestamp() -> None:
-    generator, clock = make_generator()
+    clock = FakeClock(DEFAULT_EPOCH_MS + 1000)
+    generator = SnowflakeGenerator(
+        1,
+        epoch_ms=DEFAULT_EPOCH_MS,
+        clock=clock.time_ms,
+        sleep=clock.sleep,
+        max_rollback_ms=0,
+    )
 
     before = generator.generate()
     clock.now_ms -= 1
