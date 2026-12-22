@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
 
 from app.core.generator import DEFAULT_EPOCH_MS, SnowflakeError, SnowflakeGenerator
-from app.main import app, get_generator, get_settings
+from app.db import get_engine
+from app.main import app, get_generator, get_settings, integrity_error_handler
 
 client = TestClient(app)
 
@@ -50,17 +55,6 @@ def make_generator(
         max_rollback_ms=max_rollback_ms,
         state_store=store,
     )
-
-
-@pytest.fixture(autouse=True)
-def reset_app_state():
-    get_settings.cache_clear()
-    get_generator.cache_clear()
-    app.dependency_overrides.clear()
-    yield
-    app.dependency_overrides.clear()
-    get_settings.cache_clear()
-    get_generator.cache_clear()
 
 
 def test_health() -> None:
@@ -179,7 +173,7 @@ def test_corrupt_state_returns_500(
     response = client.get("/id")
 
     assert response.status_code == 500
-    assert "timestamp state" in response.json()["detail"]
+    assert response.json() == {"detail": "internal server error"}
 
 
 def test_unexpected_snowflake_error_returns_500() -> None:
@@ -192,7 +186,7 @@ def test_unexpected_snowflake_error_returns_500() -> None:
     response = client.get("/id")
 
     assert response.status_code == 500
-    assert response.json() == {"detail": "unexpected core failure"}
+    assert response.json() == {"detail": "internal server error"}
 
 
 def test_settings_use_env_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -203,3 +197,79 @@ def test_settings_use_env_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert settings.worker_id == 17
     assert settings.max_rollback_ms == 2
+
+
+def test_invalid_config_returns_json_500(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MINI_SNOWFLAKE_WORKER_ID", "9999")
+
+    response = client.get("/id")
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": "invalid application configuration"}
+
+
+def test_future_epoch_rejected_by_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    future_ms = time.time_ns() // 1_000_000 + 1000
+    monkeypatch.setenv("MINI_SNOWFLAKE_EPOCH_MS", str(future_ms))
+
+    response = client.get("/id")
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": "invalid application configuration"}
+
+
+def test_database_url_hidden_in_settings_repr() -> None:
+    assert "mini:mini" not in repr(get_settings())
+
+
+def test_non_unique_integrity_error_returns_500() -> None:
+    exc = IntegrityError("INSERT INTO generated_records", {}, Exception("not-null"))
+
+    response = asyncio.run(integrity_error_handler(None, exc))  # type: ignore[arg-type]
+
+    assert response.status_code == 500
+    assert response.body == b'{"detail":"internal server error"}'
+
+
+def test_openapi_documents_error_responses() -> None:
+    schema = client.get("/openapi.json").json()
+    paths = schema["paths"]
+
+    assert "400" in paths["/id/{id}/decode"]["get"]["responses"]
+    assert "409" in paths["/records/generate"]["post"]["responses"]
+    assert "503" in paths["/id"]["get"]["responses"]
+    assert "500" in paths["/id"]["get"]["responses"]
+
+
+def test_lifespan_validates_settings_at_startup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MINI_SNOWFLAKE_WORKER_ID", "9999")
+
+    with pytest.raises(ValidationError):
+        with TestClient(app):
+            pass
+
+
+def test_lifespan_startup_and_shutdown() -> None:
+    with TestClient(app) as lifespan_client:
+        get_engine()  # populate the cache so lifespan shutdown disposes it
+        assert lifespan_client.get("/health").status_code == 200
+
+
+def test_unexpected_exception_returns_generic_json_500() -> None:
+    class ExplodingGenerator:
+        def generate(self) -> int:
+            raise RuntimeError("sensitive internal detail")
+
+    app.dependency_overrides[get_generator] = ExplodingGenerator
+    safe_client = TestClient(app, raise_server_exceptions=False)
+
+    response = safe_client.get("/id")
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": "internal server error"}

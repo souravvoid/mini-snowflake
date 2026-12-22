@@ -26,6 +26,9 @@ gitignored `.env` (see `.env.example`):
 `app/main.py:get_generator()` is `@lru_cache`-ed, so one `SnowflakeGenerator`
 instance is shared by all requests in the process. `app/db.py:get_session()`
 yields one SQLAlchemy `Session` per request and closes it in `finally`.
+`Settings` is validated at startup via FastAPI's `lifespan` (invalid
+`MINI_SNOWFLAKE_*` values prevent startup), and `database_url` is a Pydantic
+`SecretStr` so credentials are masked in `repr()`.
 
 ## Endpoints
 
@@ -112,12 +115,15 @@ not reused.
 
 ## Error responses
 
-All errors use FastAPI's `{"detail": ...}` shape.
+All errors use FastAPI's `{"detail": ...}` shape and are documented per route
+in `/openapi.json`. Internal failures are logged server-side and return the
+generic body `{"detail": "internal server error"}`; invalid configuration
+returns `{"detail": "invalid application configuration"}`.
 
 | Status | Cause |
 |---|---|
 | `422` | Invalid path/query type or `n` outside `1..100000` |
 | `400` | Invalid ID passed to `/id/{id}/decode` (negative or `>= 2**63`) |
-| `409` | Duplicate primary key in `generated_records` |
+| `409` | PostgreSQL unique violation (`sqlstate 23505`) on `generated_records` |
 | `503` | `ClockRollbackError` or `InvalidTimestampError` (host clock problem) |
-| `500` | `InvalidStateError` (corrupt state file) or other `SnowflakeError` |
+| `500` | Corrupt state, other `SnowflakeError`, invalid config, or unexpected/unique-unrelated DB error |

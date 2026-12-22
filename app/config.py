@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import time
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.generator import (
@@ -26,7 +27,16 @@ class Settings(BaseSettings):
     epoch_ms: int = Field(default=DEFAULT_EPOCH_MS, ge=0)
     max_rollback_ms: int = Field(default=DEFAULT_MAX_ROLLBACK_MS, ge=0)
     state_path: Path | None = None
-    database_url: str = "postgresql+psycopg://mini:mini@localhost:5432/mini_snowflake"
+    database_url: SecretStr = SecretStr(
+        "postgresql+psycopg://mini:mini@localhost:5432/mini_snowflake"
+    )
+
+    @field_validator("epoch_ms")
+    @classmethod
+    def epoch_must_not_be_in_future(cls, value: int) -> int:
+        if value > time.time_ns() // 1_000_000:
+            raise ValueError("epoch_ms cannot be in the future")
+        return value
 
 
 @lru_cache(maxsize=1)

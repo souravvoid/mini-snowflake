@@ -16,15 +16,14 @@ from app.core.generator import DEFAULT_EPOCH_MS, DecodedID, decode
 from app.db import Base, get_engine, get_sessionmaker
 from app.main import app, get_generator
 from app.models import GeneratedRecord
+from tests.conftest import clear_app_caches
 
 client = TestClient(app)
 
 
 @pytest.fixture()
 def db_session() -> Iterator[Session]:
-    caches = (get_settings, get_generator, get_engine, get_sessionmaker)
-    for cache in caches:
-        cache.cache_clear()
+    clear_app_caches()
     app.dependency_overrides.clear()
 
     engine = get_engine()
@@ -46,8 +45,7 @@ def db_session() -> Iterator[Session]:
         session.close()
 
     app.dependency_overrides.clear()
-    for cache in caches:
-        cache.cache_clear()
+    clear_app_caches()
 
 
 def row_count(session: Session) -> int:

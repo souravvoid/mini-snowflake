@@ -42,3 +42,7 @@ class RecordResponse(BaseModel):
     id: int
     created_at: datetime
     worker_id: int
+
+
+class ErrorResponse(BaseModel):
+    detail: str

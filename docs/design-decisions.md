@@ -25,6 +25,9 @@ the implementation is verified, and measured results.
 | `created_at TIMESTAMP` derived from `decode(id_)` | Row timestamp matches the ID's embedded time even if the clock changes later | `TIMESTAMP WITHOUT TIME ZONE` holds UTC-naive values; callers must know they are UTC |
 | No Redis/Kafka/Kubernetes/dashboards | Avoids infrastructure the algorithm does not need | No built-in cross-host worker ID allocation or fencing |
 | `TestClient` for HTTP benchmark | Self-contained, zero extra services | Measures ASGI stack in-process, not TCP/Uvicorn/network |
+| Eager settings validation in `lifespan` + `SecretStr` DSN | Bad config fails at startup with JSON, never leaks DB password in `repr()` | Settings must remain valid at process start |
+| Generic logged 500s; 409 only for psycopg `23505` | Avoids exposing state paths/internal text and misclassifying other integrity errors | Operators need server logs for diagnosis; API clients get less detail |
+| Per-route `responses` in OpenAPI | `/docs` matches the documented 400/409/500/503 error contract | Error models must be kept in sync with handlers |
 
 ## Test methodology
 
@@ -52,9 +55,10 @@ MINI_SNOWFLAKE_DATABASE_URL="postgresql+psycopg://mini:mini@localhost:5432/mini_
   per test and verifies persisted rows, raw duplicate `INSERT` →
   `IntegrityError`, duplicate-ID endpoint → `409`, and full BIGINT range. These
   4 tests skip if no database is reachable at `MINI_SNOWFLAKE_DATABASE_URL`.
-- **Result:** **79 passed**, 1 harmless `StarletteDeprecationWarning`
-  (`httpx` vs `httpx2` in `TestClient`), **100% coverage** of `app/` (301
-  statements), ~4.1 s total with PostgreSQL running.
+- **Result:** **87 passed**, 1 harmless `StarletteDeprecationWarning`
+  (`httpx` vs `httpx2` in `TestClient`), **100% coverage** of `app/` (345
+  statements), ~7.9 s total with PostgreSQL running (83 passed, 4 skipped
+  without a database).
 
 ## Benchmark results
 

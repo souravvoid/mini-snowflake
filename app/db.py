@@ -18,7 +18,9 @@ class Base(DeclarativeBase):
 @lru_cache(maxsize=1)
 def get_engine() -> Engine:
     """Return one process-wide engine with pre-ping for stale pooled connections."""
-    return create_engine(get_settings().database_url, pool_pre_ping=True)
+    return create_engine(
+        get_settings().database_url.get_secret_value(), pool_pre_ping=True
+    )
 
 
 @lru_cache(maxsize=1)
