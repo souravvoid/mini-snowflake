@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -164,15 +165,29 @@ def test_timestamp_exceeding_41_bits_raises() -> None:
 
 
 def test_concurrent_threads_sharing_generator_produce_unique_ids() -> None:
-    generator = SnowflakeGenerator(worker_id=3)
+    class ThreadSafeClock:
+        def __init__(self, now_ms: int) -> None:
+            self.now_ms = now_ms
+            self._lock = threading.Lock()
+
+        def time_ms(self) -> int:
+            with self._lock:
+                return self.now_ms
+
+        def sleep(self, seconds: float) -> None:
+            with self._lock:
+                self.now_ms += max(1, round(seconds * 1000))
+
+    clock = ThreadSafeClock(DEFAULT_EPOCH_MS + 1000)
+    generator = SnowflakeGenerator(worker_id=3, clock=clock.time_ms, sleep=clock.sleep)
 
     def worker(_: int) -> list[int]:
-        return [generator.generate() for _ in range(500)]
+        return [generator.generate() for _ in range(2000)]
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        batches = list(pool.map(worker, range(8)))
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        batches = list(pool.map(worker, range(16)))
 
     ids = [id_ for batch in batches for id_ in batch]
-    assert len(ids) == 4000
-    assert len(set(ids)) == 4000
+    assert len(ids) == 32_000
+    assert len(set(ids)) == 32_000
     assert all(unpack(id_)[1] == 3 for id_ in ids)

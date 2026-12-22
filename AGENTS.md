@@ -18,3 +18,4 @@
 - Ruff config (`pyproject.toml`): line-length 88, rules `E,F,I,UP`, double quotes.
 - API tests override `app.dependency_overrides[get_generator]` with a zero-argument callable; FastAPI inspects the override's signature as dependencies.
 - Integration tests (`tests/test_db_integration.py`) skip if PostgreSQL is unreachable; set `MINI_SNOWFLAKE_DATABASE_URL` to run them (and clear `get_settings`/`get_engine`/`get_sessionmaker` caches when switching DB URLs).
+- Tests use injected fake clocks and must not add real `time.sleep` durations; `tests/test_scale.py` covers 1M IDs / 10 workers deterministically.

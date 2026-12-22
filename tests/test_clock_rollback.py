@@ -34,7 +34,7 @@ def make_generator(clock: FakeClock, max_rollback_ms: int = 5) -> SnowflakeGener
     )
 
 
-@pytest.mark.parametrize("rollback_ms", [1, 3, 5])
+@pytest.mark.parametrize("rollback_ms", [1, 5])
 def test_small_rollback_waits_for_catch_up(rollback_ms: int) -> None:
     clock = FakeClock(DEFAULT_EPOCH_MS + 1000)
     generator = make_generator(clock)
@@ -50,7 +50,20 @@ def test_small_rollback_waits_for_catch_up(rollback_ms: int) -> None:
     assert second > first
 
 
-@pytest.mark.parametrize("rollback_ms", [6, 100])
+def test_three_ms_rollback_waits_for_catch_up() -> None:
+    clock = FakeClock(DEFAULT_EPOCH_MS + 1000)
+    generator = make_generator(clock)
+
+    first = generator.generate()
+    clock.now_ms -= 3
+    second = generator.generate()
+
+    assert clock.now_ms == DEFAULT_EPOCH_MS + 1000
+    assert generator.decode(second).timestamp_ms == 1000
+    assert generator.decode(second).sequence == generator.decode(first).sequence + 1
+
+
+@pytest.mark.parametrize("rollback_ms", [6, 50])
 def test_large_rollback_raises_and_recovers(rollback_ms: int) -> None:
     clock = FakeClock(DEFAULT_EPOCH_MS + 1000)
     generator = make_generator(clock)
@@ -65,6 +78,18 @@ def test_large_rollback_raises_and_recovers(rollback_ms: int) -> None:
     assert generator.decode(recovered).timestamp_ms == 1001
     assert generator.decode(recovered).sequence == 0
     assert recovered > first
+
+
+def test_one_hundred_ms_rollback_raises() -> None:
+    clock = FakeClock(DEFAULT_EPOCH_MS + 1000)
+    generator = make_generator(clock)
+
+    generator.generate()
+    clock.now_ms -= 100
+
+    with pytest.raises(ClockRollbackError, match="100 ms"):
+        generator.generate()
+    assert clock.now_ms == DEFAULT_EPOCH_MS + 900
 
 
 def test_zero_tolerance_rejects_one_ms_rollback() -> None:

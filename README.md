@@ -71,6 +71,11 @@ uv run ruff check .
 uv run ruff format --check .
 ```
 
+Tests inject fake clocks and never rely on real `sleep` durations. Scale tests in
+`tests/test_scale.py` cover 1,000,000 IDs from one generator and 100,000 IDs
+from ten independent workers. Set `MINI_SNOWFLAKE_DATABASE_URL` to run the
+PostgreSQL integration tests; they skip when no database is reachable.
+
 ## Core generator
 
 `app/core/generator.py` is independent of FastAPI and SQLAlchemy (standard library
