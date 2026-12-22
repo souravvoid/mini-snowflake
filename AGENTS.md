@@ -7,7 +7,7 @@
 
 ## Layout and architecture
 - Real entrypoint is `app.main:app` (FastAPI: `/health`, `/id`, `POST /ids?n=1000`, `/id/{id}/decode`, `/stats`). `get_generator()` is `@lru_cache`-ed so one generator is shared per process. There is no `src/` package.
-- `pydantic-settings` reads `MINI_SNOWFLAKE_*` env vars (documented in `.env.example`). `sqlalchemy`, `alembic`, and `psycopg[binary]` are pre-installed for a later PostgreSQL demo; there are no models, DB settings, or migrations yet.
+- `pydantic-settings` (`app/config.py:get_settings`, `@lru_cache`) reads `MINI_SNOWFLAKE_*` env vars from `.env.example`. `docker-compose.yml` provides Postgres 18 on 5432; `alembic.ini` + `migrations/` hold revision `0001` creating `generated_records` (`id BIGINT PK`, `created_at TIMESTAMP`, `worker_id INTEGER`). `app/db.py` has cached engine + request-scoped session; `app/models.py` has `GeneratedRecord`; `POST /records/generate` inserts one row (409 on duplicate PK).
 - Per `README.md`, `app/core/generator.py` and `app/core/state.py` are stdlib-only and must stay independent of the HTTP/DB layers. Generator has injectable `clock`/`sleep`, `decode()`/`DecodedID`, `max_rollback_ms=5` (wait ≤5 ms, `ClockRollbackError` >5 ms), and optional `FileTimestampStore` for local high-water timestamp persistence.
 
 ## Commands
@@ -17,3 +17,4 @@
 - Lint and format check: `uv run ruff check .` and `uv run ruff format --check .`
 - Ruff config (`pyproject.toml`): line-length 88, rules `E,F,I,UP`, double quotes.
 - API tests override `app.dependency_overrides[get_generator]` with a zero-argument callable; FastAPI inspects the override's signature as dependencies.
+- Integration tests (`tests/test_db_integration.py`) skip if PostgreSQL is unreachable; set `MINI_SNOWFLAKE_DATABASE_URL` to run them (and clear `get_settings`/`get_engine`/`get_sessionmaker` caches when switching DB URLs).

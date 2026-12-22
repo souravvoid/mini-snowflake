@@ -36,3 +36,9 @@ class StatsResponse(BaseModel):
     sequence: int
     generated_count: int
     stateful: bool
+
+
+class RecordResponse(BaseModel):
+    id: int
+    created_at: datetime
+    worker_id: int

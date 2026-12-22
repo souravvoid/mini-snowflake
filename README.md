@@ -34,7 +34,11 @@ testing, coverage, API test requests, and linting/formatting.
 app/main.py     FastAPI routes, DI singletons, exception handlers
 app/config.py   pydantic-settings environment configuration
 app/schemas.py  Pydantic response models
+app/db.py       SQLAlchemy engine and request-scoped sessions
+app/models.py   GeneratedRecord ORM model
 app/core/       Snowflake generator + local state (pure stdlib, no HTTP/DB imports)
+migrations/     Alembic migration history (alembic.ini at root)
+docker-compose.yml  local PostgreSQL 18 for development
 tests/          pytest suite
 pyproject.toml  project metadata, dependencies, Ruff and pytest config
 uv.lock         locked dependency resolution (commit this)
@@ -48,10 +52,14 @@ adds the repository root to `pythonpath`, so imports use `from app.main import a
 ## Run
 
 ```bash
+docker compose up -d postgres   # local PostgreSQL on localhost:5432
+uv run alembic upgrade head     # create generated_records
 uv run uvicorn app.main:app --reload
 ```
 
-`GET /health` confirms that the FastAPI application starts.
+`GET /health` confirms that the FastAPI application starts. PostgreSQL is only
+used for the demonstration table `generated_records`; the generator never
+imports SQLAlchemy and works without a database.
 
 ## Check
 
@@ -97,11 +105,18 @@ decoded = generator.decode(id_)
 | POST | `/ids?n=1000` | Generate `n` IDs (`1 <= n <= 100000`) |
 | GET | `/id/{id}/decode` | Decode an ID into bit fields and UTC `created_at` |
 | GET | `/stats` | Snapshot of generator config and counters |
+| POST | `/records/generate` | Generate an ID and insert a `generated_records` row (201) |
 
 `app/main.py` exposes one process-wide generator via `@lru_cache` + `Depends`.
 Environment variables use the `MINI_SNOWFLAKE_` prefix (see `.env.example`):
-`WORKER_ID`, `EPOCH_MS`, `MAX_ROLLBACK_MS`, `STATE_PATH`.
+`WORKER_ID`, `EPOCH_MS`, `MAX_ROLLBACK_MS`, `STATE_PATH`, `DATABASE_URL`.
 Errors: 422 for invalid request parameters, 400 for invalid IDs to decode,
-503 for clock rollback/overflow, 500 for corrupt persisted state.
+409 if an ID already exists in `generated_records`, 503 for clock
+rollback/overflow, 500 for corrupt persisted state.
 
-PostgreSQL integration and benchmarks are not implemented yet.
+`generated_records` has `id BIGINT PRIMARY KEY`, `created_at TIMESTAMP`, and
+`worker_id INTEGER`. The primary-key B-tree index enforces uniqueness at the
+database level as a backstop; `autoincrement=False` makes clear that IDs come
+from Snowflake, not PostgreSQL. `tests/test_db_integration.py` skips if no
+PostgreSQL is reachable at `MINI_SNOWFLAKE_DATABASE_URL`. Benchmarks are not
+implemented yet.

@@ -6,8 +6,10 @@ from functools import lru_cache
 
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
-from app.config import Settings
+from app.config import get_settings
 from app.core.generator import (
     ClockRollbackError,
     InvalidIdError,
@@ -16,21 +18,18 @@ from app.core.generator import (
     SnowflakeGenerator,
 )
 from app.core.state import FileTimestampStore, InvalidStateError
+from app.db import get_session
+from app.models import GeneratedRecord
 from app.schemas import (
     DecodedIdResponse,
     HealthResponse,
     IdResponse,
     IdsResponse,
+    RecordResponse,
     StatsResponse,
 )
 
 app = FastAPI(title="Mini-Snowflake")
-
-
-@lru_cache(maxsize=1)
-def get_settings() -> Settings:
-    """Return one process-wide validated settings object."""
-    return Settings()
 
 
 @lru_cache(maxsize=1)
@@ -69,6 +68,11 @@ async def snowflake_error_handler(_: Request, exc: SnowflakeError) -> JSONRespon
     return JSONResponse(status_code=500, content={"detail": str(exc)})
 
 
+@app.exception_handler(IntegrityError)
+async def integrity_error_handler(_: Request, exc: IntegrityError) -> JSONResponse:
+    return JSONResponse(status_code=409, content={"detail": "record already exists"})
+
+
 @app.get("/health", response_model=HealthResponse)
 def health() -> HealthResponse:
     return HealthResponse(status="ok")
@@ -100,6 +104,25 @@ def decode_id(
         created_at=decoded.created_at,
         worker_id=decoded.worker_id,
         sequence=decoded.sequence,
+    )
+
+
+@app.post("/records/generate", response_model=RecordResponse, status_code=201)
+def create_record(
+    generator: SnowflakeGenerator = Depends(get_generator),
+    session: Session = Depends(get_session),
+) -> RecordResponse:
+    id_ = generator.generate()
+    decoded = generator.decode(id_)
+    record = GeneratedRecord(
+        id=id_,
+        created_at=decoded.created_at.replace(tzinfo=None),
+        worker_id=decoded.worker_id,
+    )
+    session.add(record)
+    session.commit()
+    return RecordResponse(
+        id=record.id, created_at=record.created_at, worker_id=record.worker_id
     )
 
 

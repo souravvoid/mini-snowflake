@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
 
 from pydantic import Field
@@ -25,3 +26,10 @@ class Settings(BaseSettings):
     epoch_ms: int = Field(default=DEFAULT_EPOCH_MS, ge=0)
     max_rollback_ms: int = Field(default=DEFAULT_MAX_ROLLBACK_MS, ge=0)
     state_path: Path | None = None
+    database_url: str = "postgresql+psycopg://mini:mini@localhost:5432/mini_snowflake"
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return one process-wide validated settings object."""
+    return Settings()
