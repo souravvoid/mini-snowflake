@@ -32,6 +32,7 @@ testing, coverage, API test requests, and linting/formatting.
 
 ```text
 app/            FastAPI application (entrypoint: app.main:app)
+app/core/       Snowflake generator (pure stdlib, no HTTP/DB imports)
 tests/          pytest suite
 pyproject.toml  project metadata, dependencies, Ruff and pytest config
 uv.lock         locked dependency resolution (commit this)
@@ -60,5 +61,24 @@ uv run ruff check .
 uv run ruff format --check .
 ```
 
-The Snowflake generator, PostgreSQL integration, and benchmarks are intentionally
-not part of this foundation phase.
+## Core generator
+
+`app/core/generator.py` is independent of FastAPI and SQLAlchemy (standard library
+only). Bit layout of the positive 63-bit ID:
+
+```text
+[ 41-bit timestamp since epoch ][ 10-bit worker ID ][ 12-bit sequence ]
+                         timestamp << 22 | worker_id << 12 | sequence
+```
+
+```python
+from app.core.generator import SnowflakeGenerator
+
+generator = SnowflakeGenerator(worker_id=1, epoch_ms=1_700_000_000_000)
+id_ = generator.generate()
+```
+
+`worker_id` must be unique among simultaneously active generators (0..1023).
+`clock` and `sleep` are injectable for deterministic tests. A clock moving
+backwards raises `ClockRollbackError`; tolerant rollback and restart persistence
+come in later phases. ID decoding, PostgreSQL, and benchmarks are not implemented yet.
