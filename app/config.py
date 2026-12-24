@@ -38,6 +38,13 @@ class Settings(BaseSettings):
             raise ValueError("epoch_ms cannot be in the future")
         return value
 
+    @field_validator("state_path", mode="before")
+    @classmethod
+    def empty_state_path_is_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:

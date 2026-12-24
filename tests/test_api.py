@@ -199,15 +199,12 @@ def test_settings_use_env_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.max_rollback_ms == 2
 
 
-def test_invalid_config_returns_json_500(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_invalid_config_fails_at_startup(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MINI_SNOWFLAKE_WORKER_ID", "9999")
 
-    response = client.get("/id")
-
-    assert response.status_code == 500
-    assert response.json() == {"detail": "invalid application configuration"}
+    with pytest.raises(ValidationError):
+        with TestClient(app):
+            pass
 
 
 def test_future_epoch_rejected_by_settings(
@@ -216,10 +213,9 @@ def test_future_epoch_rejected_by_settings(
     future_ms = time.time_ns() // 1_000_000 + 1000
     monkeypatch.setenv("MINI_SNOWFLAKE_EPOCH_MS", str(future_ms))
 
-    response = client.get("/id")
-
-    assert response.status_code == 500
-    assert response.json() == {"detail": "invalid application configuration"}
+    with pytest.raises(ValidationError):
+        with TestClient(app):
+            pass
 
 
 def test_database_url_hidden_in_settings_repr() -> None:

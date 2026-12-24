@@ -10,7 +10,6 @@ from functools import lru_cache
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from psycopg.errors import UniqueViolation
-from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -38,7 +37,6 @@ from app.schemas import (
 logger = logging.getLogger(__name__)
 
 INTERNAL_ERROR = {"detail": "internal server error"}
-BAD_CONFIG_ERROR = {"detail": "invalid application configuration"}
 
 ERROR_400 = {400: {"model": ErrorResponse, "description": "Invalid Snowflake ID"}}
 ERROR_409 = {409: {"model": ErrorResponse, "description": "Duplicate record"}}
@@ -76,12 +74,6 @@ def get_generator() -> SnowflakeGenerator:
         max_rollback_ms=settings.max_rollback_ms,
         state_store=store,
     )
-
-
-@app.exception_handler(ValidationError)
-async def config_error_handler(_: Request, exc: ValidationError) -> JSONResponse:
-    logger.exception("Invalid application configuration: %s", exc)
-    return JSONResponse(status_code=500, content=BAD_CONFIG_ERROR)
 
 
 @app.exception_handler(Exception)

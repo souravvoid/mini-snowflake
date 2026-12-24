@@ -49,7 +49,7 @@ class ClockRollbackError(SnowflakeError):
 
 
 class InvalidIdError(SnowflakeError):
-    """Raised when an ID passed to decode() is not a positive 63-bit integer."""
+    """Raised when an ID passed to decode() is not a non-negative 63-bit integer."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,40 +192,60 @@ class SnowflakeGenerator:
                 )
         return timestamp_ms
 
+    def _wait_restart_advance(self) -> int:
+        """Wait for the clock to strictly pass persisted state, bounded by tolerance."""
+        rollback_ms = self._last_timestamp_ms - self._current_time_ms()
+        if rollback_ms > self.max_rollback_ms:
+            raise ClockRollbackError(
+                f"clock moved backwards by {rollback_ms} ms "
+                f"(max tolerated: {self.max_rollback_ms} ms)"
+            )
+        while self._current_time_ms() <= self._last_timestamp_ms:
+            self._sleep(0.001)
+            rollback_ms = self._last_timestamp_ms - self._current_time_ms()
+            if rollback_ms > self.max_rollback_ms:
+                raise ClockRollbackError(
+                    f"clock moved backwards by {rollback_ms} ms "
+                    f"(max tolerated: {self.max_rollback_ms} ms)"
+                )
+        return self._validate_timestamp(self._current_time_ms())
+
     def generate(self) -> int:
         """Return the next unique, positive, time-sortable 63-bit integer ID."""
         with self._lock:
-            previous_timestamp_ms = self._last_timestamp_ms
             timestamp_ms = self._validate_timestamp(self._current_time_ms())
 
             if self._must_advance:
-                if timestamp_ms <= self._last_timestamp_ms:
-                    timestamp_ms = self._validate_timestamp(
-                        self._wait_next_millis(self._last_timestamp_ms)
-                    )
-                self._must_advance = False
+                timestamp_ms = self._wait_restart_advance()
             elif timestamp_ms < self._last_timestamp_ms:
                 timestamp_ms = self._validate_timestamp(
                     self._handle_rollback(timestamp_ms)
                 )
 
-            if timestamp_ms == self._last_timestamp_ms:
-                self._sequence = (self._sequence + 1) & MAX_SEQUENCE
-                if self._sequence == 0:
-                    timestamp_ms = self._validate_timestamp(
-                        self._wait_next_millis(self._last_timestamp_ms)
-                    )
-            else:
-                self._sequence = 0
+            candidate_sequence = (
+                (self._sequence + 1) & MAX_SEQUENCE
+                if timestamp_ms == self._last_timestamp_ms
+                else 0
+            )
+            if timestamp_ms == self._last_timestamp_ms and candidate_sequence == 0:
+                timestamp_ms = self._validate_timestamp(
+                    self._wait_next_millis(self._last_timestamp_ms)
+                )
+                candidate_sequence = 0
 
-            self._last_timestamp_ms = timestamp_ms
-            self._generated_count += 1
-            if self._state_store is not None and timestamp_ms > previous_timestamp_ms:
+            # Persist high-water state before committing in-memory state and emitting
+            # an ID: a failed save must never leave memory ahead of disk.
+            if self._state_store is not None and timestamp_ms > self._last_timestamp_ms:
                 self._state_store.save(self.epoch_ms + timestamp_ms)
+
+            self._must_advance = False
+            self._last_timestamp_ms = timestamp_ms
+            self._sequence = candidate_sequence
+            self._generated_count += 1
             return (
                 (timestamp_ms << TIMESTAMP_SHIFT)
                 | (self.worker_id << WORKER_ID_SHIFT)
-                | self._sequence
+                | candidate_sequence
             )
 
     def decode(self, id_: int) -> DecodedID:

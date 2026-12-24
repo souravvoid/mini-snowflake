@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 from typing import Protocol
 
@@ -77,4 +78,5 @@ class FileTimestampStore:
             tmp_path = None
         finally:
             if tmp_path is not None:
-                os.unlink(tmp_path)
+                with suppress(OSError):
+                    os.unlink(tmp_path)
