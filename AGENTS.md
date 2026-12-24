@@ -25,4 +25,4 @@
 4. **Token efficiency:** read config + relevant files once; batch independent tool calls; no repeated full-file dumps, no long tutorials in chat, no re-explaining established phases. Write precise diffs, state exact commands and results, then stop and wait for the next gate.
 
 ## Current open state
-- Commit `2034acf feat: add PostgreSQL worker ID leases and fencing tokens` on `master`, not yet pushed; Gate 3 polish uncommitted. All 96 tests pass with real PostgreSQL.
+- Commits `2034acf` (lease/fencing) and `1af63b4` (Mermaid diagrams + portfolio README) on `master`, not yet pushed. All 96 tests pass with real PostgreSQL; 99% coverage.
