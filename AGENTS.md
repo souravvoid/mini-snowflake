@@ -20,9 +20,9 @@
 2. **Sequenced work, one gate at a time:**
    - Gate 1: Fix all `python-reviewer` findings in order HIGH → MEDIUM → LOW, each with a regression test that fails before the fix (RED) and passes after (GREEN). Specifically: state-save ordering (`save()` before in-memory commit / fail closed on failure), restart-path rollback tolerance + bounded wait, `STATE_PATH=""` validator, `ValidationError` handler scoping, `os.unlink` cleanup suppression, `InvalidIdError` docstring, `127.0.0.1` binding in docker-compose.
    - Gate 2 (DONE, commit pending): `worker_leases`, `worker_fencing`, `generated_records.fencing_token`; `app/leases.py`; endpoints/tests for leases and stale-owner rejection. `app/core/` still stdlib-only.
-   - Gate 3: Portfolio polish: README architecture diagram + quickstart + honest feature/limitation table, docs synced with lease/fencing, verified benchmark numbers, clean `git status`, meaningful commit per gate, push to `origin/master` only when asked.
+   - Gate 3 (DONE, commit pending): README quickstart + architecture Mermaid diagram + feature/limitation table; `docs/architecture.mmd`, bit-layout Mermaid, synced docs, verified 96 tests / 99% coverage.
 3. **Verification gate before declaring any step done:** `uv run ruff check . && uv run ruff format --check .` and `pytest` with a real PostgreSQL URL (report passed/skipped honestly), plus live smoke test for any new endpoint. Never weaken an assertion to get green.
 4. **Token efficiency:** read config + relevant files once; batch independent tool calls; no repeated full-file dumps, no long tutorials in chat, no re-explaining established phases. Write precise diffs, state exact commands and results, then stop and wait for the next gate.
 
 ## Current open state
-- Commit `9a60b29` on `master`, pushed to `souravvoid/mini-snowflake` (public). Gate 1 (review fixes) is complete; Gate 2 (lease/fencing) is implemented and green locally, uncommitted.
+- Commit `2034acf feat: add PostgreSQL worker ID leases and fencing tokens` on `master`, not yet pushed; Gate 3 polish uncommitted. All 96 tests pass with real PostgreSQL.

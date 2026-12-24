@@ -1,150 +1,192 @@
 # Mini-Snowflake
 
-A learning project for a time-sortable, Snowflake-style distributed ID generator.
-The generator will remain independent of the HTTP API and database integrations.
-
-## Requirements
-
-- Python 3.12 or newer (`.python-version` pins 3.12 for `uv`)
-- [uv](https://docs.astral.sh/uv/)
-
-`uv` manages the virtual environment and records resolved dependencies in
-`uv.lock`. The system `python3` may be a different version; always use `uv run`
-so commands execute inside `.venv` with Python 3.12.
-
-## Setup
-
-```bash
-uv sync
-uv sync --check   # verify environment matches uv.lock
-```
-
-Runtime dependencies have distinct roles:
-
-- FastAPI and Uvicorn provide the REST interface and ASGI server.
-- Pydantic and pydantic-settings validate API data and environment configuration.
-- SQLAlchemy, Alembic, and psycopg support the later PostgreSQL demonstration.
-
-Development dependencies provide pytest, pytest-cov, HTTPX, and Ruff for
-testing, coverage, API test requests, and linting/formatting.
-
-## Project structure
-
-```text
-app/main.py     FastAPI routes, DI singletons, exception handlers
-app/config.py   pydantic-settings environment configuration
-app/schemas.py  Pydantic response models
-app/db.py       SQLAlchemy engine and request-scoped sessions
-app/models.py   GeneratedRecord ORM model
-app/core/       Snowflake generator + local state (pure stdlib, no HTTP/DB imports)
-migrations/     Alembic migration history (alembic.ini at root)
-docker-compose.yml  local PostgreSQL 18 for development
-benchmarks/     throughput and latency measurements
-docs/           architecture, algorithm, clock handling, API, design decisions
-tests/          pytest suite
-pyproject.toml  project metadata, dependencies, Ruff and pytest config
-uv.lock         locked dependency resolution (commit this)
-.env.example    documented optional environment variables
-```
-
-Because `[tool.uv] package = false`, this is not an installable package: `pytest`
-adds the repository root to `pythonpath`, so imports use `from app.main import app`.
-`.env` is gitignored; copy `.env.example` when local settings are needed.
-
-## Run
-
-```bash
-docker compose up -d postgres   # local PostgreSQL on localhost:5432
-uv run alembic upgrade head     # create generated_records
-uv run uvicorn app.main:app --reload
-```
-
-`GET /health` confirms that the FastAPI application starts. PostgreSQL is only
-used for the demonstration table `generated_records`; the generator never
-imports SQLAlchemy and works without a database.
-
-## Check
-
-```bash
-uv run pytest -v
-uv run pytest tests/test_health.py -v
-uv run pytest --cov=app --cov-report=term-missing
-uv run ruff check .
-uv run ruff format --check .
-```
-
-Tests inject fake clocks and never rely on real `sleep` durations. Scale tests in
-`tests/test_scale.py` cover 1,000,000 IDs from one generator and 100,000 IDs
-from ten independent workers. Set `MINI_SNOWFLAKE_DATABASE_URL` to run the
-PostgreSQL integration tests; they skip when no database is reachable.
-
-## Benchmark
-
-```bash
-uv run python -m benchmarks.benchmark
-uv run python -m benchmarks.benchmark --core-ids 200000 --http-requests 1000
-```
-
-Core `generate()` and FastAPI `GET /id` are measured separately with
-`time.perf_counter_ns()` and nearest-rank percentiles, with no state persistence
-enabled. The HTTP path uses FastAPI's in-process `TestClient` (ASGI stack only;
-no TCP, Uvicorn, or network), so those numbers are not end-to-end HTTP latency.
-
-## Core generator
-
-`app/core/generator.py` is independent of FastAPI and SQLAlchemy (standard library
-only). Bit layout of the positive 63-bit ID:
+A distributed, time-sortable **64-bit ID generator** in Python/FastAPI — built as
+a learning and portfolio project modelled on Twitter/X Snowflake. IDs are
+generated locally with zero database round-trips; PostgreSQL is used only for a
+persistence and worker-coordination demonstration.
 
 ```text
 [ 41-bit timestamp since epoch ][ 10-bit worker ID ][ 12-bit sequence ]
-                         timestamp << 22 | worker_id << 12 | sequence
+ID = (timestamp_ms << 22) | (worker_id << 12) | sequence
 ```
 
-```python
-from app.core.generator import SnowflakeGenerator
+## Why this project exists
 
-generator = SnowflakeGenerator(worker_id=1, epoch_ms=1_700_000_000_000)
+- **Database auto-increment** serializes allocations through one DB primary and
+  becomes a write bottleneck and single point of failure.
+- **UUIDv4** needs no coordinator but is not time-sortable, so inserting it into
+  a clustered B-tree primary key scatters writes and wastes 16 bytes instead of 8.
+- **Snowflake** packs time, worker, and a per-ms sequence into a signed 64-bit
+  integer: ~4,096 IDs/ms/worker, roughly sortable by creation time, with the
+  creation timestamp embedded in the ID itself.
+
+## Architecture
+
+```mermaid
+---
+title: Mini-Snowflake — Architecture
+config:
+  layout: dagre
+  theme: base
+  themeVariables:
+    background: "#0b1120"
+    primaryColor: "#1e293b"
+    primaryTextColor: "#f1f5f9"
+    primaryBorderColor: "#38bdf8"
+    lineColor: "#94a3b8"
+---
+flowchart LR
+    Client(["Client / curl / TestClient"])
+
+    subgraph API["HTTP Adapter · app/ (FastAPI)"]
+        direction TB
+        Routes["Routes<br/>/id · /ids · /id/{id}/decode<br/>/stats · /records/generate<br/>/leases/acquire|renew|release"]
+        DI["DI Singletons<br/>@lru_cache settings · generator<br/>request-scoped session"]
+        Schemas["Pydantic v2<br/>response models · validation"]
+    end
+
+    subgraph Core["Core · app/core/ (stdlib only)"]
+        direction TB
+        Gen["SnowflakeGenerator<br/>threading.Lock · 41/10/12 bits<br/>rollback ≤5 ms · decode · stats"]
+        Store["FileTimestampStore<br/>fsync + atomic os.replace<br/>high-water Unix ms"]
+    end
+
+    subgraph Coord["Coordination · app/leases.py"]
+        Leases["WorkerLeaseStore<br/>acquire / renew / release<br/>assert_fencing_allowed"]
+    end
+
+    subgraph PG["PostgreSQL 18 · migrations 0001–0003"]
+        Tables[("generated_records (BIGINT PK, fencing_token)<br/>worker_leases (worker_id PK)<br/>worker_fencing (high-water token)")]
+    end
+
+    Client --> Routes
+    Routes --> DI
+    Routes --> Schemas
+    Routes --> Gen
+    Routes --> Leases
+    DI -. "settings / DSN" .-> Gen
+    Gen -. "optional" .-> Store
+    Gen -->|"ID only — no DB call"| Schemas
+    Leases -->|"SELECT FOR UPDATE"| Tables
+    Routes -->|"insert under fencing check"| Tables
+
+    classDef adapter fill:#1e3a5f,stroke:#38bdf8,stroke-width:1.5px,color:#f0f9ff
+    classDef core fill:#064e3b,stroke:#34d399,stroke-width:1.5px,color:#ecfdf5
+    classDef coord fill:#4c1d95,stroke:#c084fc,stroke-width:1.5px,color:#f5f3ff
+    classDef data fill:#78350f,stroke:#fbbf24,stroke-width:1.5px,color:#fffbeb
+    classDef entry fill:#075985,stroke:#7dd3fc,stroke-width:1.5px,color:#f0f9ff
+
+    class Routes,DI,Schemas adapter
+    class Gen,Store core
+    class Leases coord
+    class Tables data
+    class Client entry
+
+    style API fill:#0f172a,stroke:#38bdf8,stroke-width:1px,color:#e2e8f0
+    style Core fill:#0f172a,stroke:#34d399,stroke-width:1px,color:#e2e8f0
+    style Coord fill:#0f172a,stroke:#c084fc,stroke-width:1px,color:#e2e8f0
+    style PG fill:#0f172a,stroke:#fbbf24,stroke-width:1px,color:#e2e8f0
+```
+
+[Open this diagram in Mermaid Live →](https://mermaid.live/edit#pako:jVZtc-I2EP4rGt-XZIrB5uUCTCfTJFxyzKVXGrj2w7mTkS0JNMgSJ8mXMEn-e9eSAQMZWj5geXf1aF-eXfklyBShwTAIwzCRlltBh-h3Lnk4leqJCbykKCnaUdxFVzpbcEszW2iayExJxufDRCIk8FoVdogInpcahOyC5gCTYrN7_QtrjlNBjduCQJkt51oVkgxREnyI0jhuR0nglSvNc6zXN0oo7dQxbQ866YF6Rp_tzoTFrMcGBybXShOqd0adfkpYf2MkuKQ73aCLO-lWx5S0tzjnYl0qx9JS3UAFDw2WJjRUc9ZAZm0szcOCw3IrLgFcMplQT9kCa4vuHzzmjeBU2rPvSeBXqIWyQgt4zKixXpYE_5wn0tubIp1rvFqgq8kYNn2ezSboiuAV-AJFiaL0AuHVqoXObrGxYHMOm_3O8ke4hmJxJdHseid9gFJRA2h-8WuqW5ctTjZ4sDS1deuFk7cWoSVJvKmx2O4s4ATIsGnNqaQa28pGUKi8aeHsRwE-vGpQPsG_E--5OCrDGo3RlMu5oFZJ789vQhePGc4WFBlqLSi3J1YHKe0MNf1RQOZCk6kVJWBsDMS7d8QUUHJcBjxZEwwMz9DPdrXZrOBEinIITmxP-IkFJ9jWcagkRyW5UZqWhYRHvRaQDgoFMZYIniIlxfr_FOWOSsDadtzdXpB2oSkmkITmvcqWm8O6cSuOWnEbpdz6rGklRNlVZb-2P3Z7KN_G5Au4eXMl3E-S9dHcckFnPIeU4nzlhA6ZmbXM0C8IXMohf8o0NV0JnHntgs8X4RMuSflN8mc49j8SB4xxmYMnly7T9Qx68jRX6z0P750Utv2t9JJq97pzsGIaNJLjmns6HK810Jj2kVGZQRYfsYDGpOSkk5O7kjDKWJho0z_vUdzfuJhzsCh9NiiKotjNxg6sOnvuztyo-36WBJvOII9Vr6Cz6_Hd-OsMTb400MYnq5ZUnjtvn1yAjz4N6Kx6hQ6dfNkzqLais1r-PUwSnB-HVk2cMLysRoAX-7UTj8ZHoqp5juRA0COZr5AXQ0uHTRib2-5todH0axKgZn0zLLyZWpUJxaIycHWtmYSXrzCBR66bNpeRVGh0jTKoZRK87vvpHam2TT_df7qZods_HtC3yehq9qk099U5jACsuSyZguBSgmRuEgzY2bK-zW_MBPBqRBnC1URmXIgh3FQd3GMNYzXUYlhdONVr-MSJXQzjZm_13MjcxfOBRWzA2AFkOUUqvOhjl3bSHV6XdAaDE3g0Y4T1jvCAeRVgN4vJoLcFzKJ-l2WnHOyxzpGDMCBxhXfR7_SiXcAsTVm7ewqPsZSmB3hATb3eRHzRG_R3Dl4Q0jntYJXBGmRV1cZo3KiosalS3QjI1XBcc_muayoKubTV5Z4BLvq6uOotF8R2lNi1oOXFvYmKxRdtfJoXtSq2aZ9FdaSbGiUOoN6jxGmoHRsOsN5lwymsyd37QO_S4BgoaAQ51TnmJBi-BO5DEb5Fyw_H4K0R4MKqKVw9wdDqgr79Cw)
+
+Dependencies point one way: HTTP and persistence adapters import `app/core/`;
+the core never imports FastAPI or SQLAlchemy and works with the standard
+library alone.
+
+## Quickstart
+
+Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). `.python-version`
+pins 3.12; always use `uv run` (bare `python3` on this machine is 3.15).
+
+```bash
+uv sync                              # create .venv from uv.lock
+docker compose up -d postgres        # local PostgreSQL on 127.0.0.1:5432
+uv run alembic upgrade head          # apply migrations 0001-0003
+uv run uvicorn app.main:app --reload # API at http://127.0.0.1:8000 (/docs)
+```
+
+Configuration is via `MINI_SNOWFLAKE_*` environment variables (see
+`.env.example`): `WORKER_ID`, `EPOCH_MS`, `MAX_ROLLBACK_MS`, `STATE_PATH`,
+`DATABASE_URL`. Settings are validated at startup; `database_url` is stored as
+`SecretStr` so credentials never appear in `repr()`.
+
+## Endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/health` | Liveness check |
+| GET | `/id` | Generate one ID |
+| POST | `/ids?n=1000` | Generate `n` IDs (`1..100000`) |
+| GET | `/id/{id}/decode` | Decode bit fields + UTC `created_at` |
+| GET | `/stats` | Generator config and counters |
+| POST | `/records/generate` | Generate an ID, insert `generated_records` (201) |
+| POST | `/leases/acquire` | Lease a worker ID exclusively (201 / 409) |
+| POST | `/leases/renew` | Renew a lease with `?owner_token=...` (200 / 409) |
+| POST | `/leases/release` | Release a lease with `?owner_token=...` (204 / 409) |
+
+## Core generator
+
+```python
+from pathlib import Path
+from app.core.generator import SnowflakeGenerator
+from app.core.state import FileTimestampStore
+
+generator = SnowflakeGenerator(
+    worker_id=1,
+    epoch_ms=1_700_000_000_000,
+    state_store=FileTimestampStore(Path("data/state.txt")),
+)
 id_ = generator.generate()
 decoded = generator.decode(id_)
 # decoded.timestamp_ms, decoded.created_at (UTC), decoded.worker_id, decoded.sequence
 ```
 
-`worker_id` must be unique among simultaneously active generators (0..1023).
-`clock` and `sleep` are injectable for deterministic tests.
+- **Thread safety:** one `threading.Lock` makes `(last_timestamp, sequence)`
+  atomic within a process; `@lru_cache` ensures one generator per process.
+- **Clock rollback (`max_rollback_ms=5`):** ≤5 ms waits for the clock to catch
+  up; >5 ms raises `ClockRollbackError` → HTTP 503. Never emits an older timestamp.
+- **Restart safety:** `FileTimestampStore` persists the high-water **absolute
+  Unix ms** via `fsync` + atomic `os.replace` *before* in-memory state advances.
+  On restart, generation waits until the clock is strictly beyond it.
+- **Worker leases & fencing (`app/leases.py`):** PostgreSQL leases give
+  exclusive ownership of a 10-bit worker ID with an owner token and 30 s expiry;
+  a monotonic `fencing_token` recorded on `generated_records` and checked under
+  row lock rejects stale owners with 409.
 
-- **Clock rollback:** `max_rollback_ms=5` by default — rollbacks up to 5 ms wait for the clock to catch up; larger rollbacks raise `ClockRollbackError` (`0` = strict rejection). IDs are never generated from an older timestamp.
-- **Restart safety:** pass `state_store=FileTimestampStore(Path(...))` to persist the high-water absolute Unix ms via `fsync` + atomic `os.replace`. On restart, generation waits until the clock is strictly beyond the persisted timestamp; state is saved only when the timestamp advances (at most once per ms). This is local-disk state for one worker on one host, not multi-host recovery, worker leases, or fencing.
+## Verify
 
-## HTTP API
+```bash
+uv run ruff check .
+uv run ruff format --check .
+uv run pytest -q --cov=app --cov-report=term-missing
+uv run python -m benchmarks.benchmark
+```
 
-| Method | Path | Description |
-|---|---|---|
-| GET | `/health` | Liveness check (`{"status": "ok"}`) |
-| GET | `/id` | Generate one ID |
-| POST | `/ids?n=1000` | Generate `n` IDs (`1 <= n <= 100000`) |
-| GET | `/id/{id}/decode` | Decode an ID into bit fields and UTC `created_at` |
-| GET | `/stats` | Snapshot of generator config and counters |
-| POST | `/records/generate` | Generate an ID and insert a `generated_records` row (201) |
+Tests use injected fake clocks — no real `sleep` durations or flaky timing.
+Scale tests cover 1,000,000 IDs from one generator, 100,000 IDs from 10 workers,
+and 32,000 IDs from 16 threads. Set `MINI_SNOWFLAKE_DATABASE_URL` to run the
+PostgreSQL integration tests; they skip when no database is reachable (currently
+**96 passed** with PostgreSQL, **88 passed / 8 skipped** without).
 
-`app/main.py` exposes one process-wide generator via `@lru_cache` + `Depends`.
-Environment variables use the `MINI_SNOWFLAKE_` prefix (see `.env.example`):
-`WORKER_ID`, `EPOCH_MS`, `MAX_ROLLBACK_MS`, `STATE_PATH`, `DATABASE_URL`.
-Errors: 422 for invalid request parameters, 400 for invalid IDs to decode,
-409 if an ID already exists in `generated_records`, 503 for clock
-rollback/overflow, 500 for corrupt persisted state.
+## Features and honest limitations
 
-`generated_records` has `id BIGINT PRIMARY KEY`, `created_at TIMESTAMP`, and
-`worker_id INTEGER`. The primary-key B-tree index enforces uniqueness at the
-database level as a backstop; `autoincrement=False` makes clear that IDs come
-from Snowflake, not PostgreSQL. `tests/test_db_integration.py` skips if no
-PostgreSQL is reachable at `MINI_SNOWFLAKE_DATABASE_URL`.
+| Implemented | Not implemented / limitation |
+|---|---|
+| 41/10/12-bit encode + decode with exact UTC ms | Not globally time-sortable under inter-host clock skew |
+| Thread-safe generation, batch API, injectable clock | 4,096 IDs/ms/worker ceiling (~4.1M/s) |
+| Bounded clock-rollback wait / fail-closed >5 ms | Persistent large clock errors stop ID generation |
+| Atomic local high-water restart state | Local disk only: no multi-host recovery or inter-process file lock |
+| PostgreSQL leases + fencing-token enforcement | Demo only: no auto-renewal loop, ZooKeeper/etcd, or cross-service auth |
+| `BIGINT PK` uniqueness backstop, Alembic migrations | `created_at` is UTC-naive `TIMESTAMP` per the project brief |
+| Pydantic schemas, OpenAPI error contracts, 99% coverage | No CI, auth, CORS, TLS, or rate limiting — local learning service only |
+| Benchmark CLI with p50/p95/p99/max | HTTP benchmark is in-process ASGI, no TCP/Uvicorn/network |
 
 ## Documentation
 
 - [Architecture and problem statement](docs/architecture.md)
 - [Snowflake bit layout, encoding, and decoding](docs/snowflake-algorithm.md)
-- [Clock rollback and restart safety](docs/clock-handling.md)
+- [Clock rollback, restart safety, leases, and fencing](docs/clock-handling.md)
 - [API reference](docs/api-reference.md)
-- [Design decisions, test methodology, benchmark results, and limitations](docs/design-decisions.md)
-- Engineering standards: [personal-engineering-playbook](https://github.com/souravvoid/personal-engineering-playbook)
-
+- [Design decisions, test methodology, benchmark results, security posture](docs/design-decisions.md)
+- Engineering standard: [personal-engineering-playbook](https://github.com/souravvoid/personal-engineering-playbook)

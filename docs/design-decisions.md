@@ -23,7 +23,9 @@ the implementation is verified, and measured results.
 | Save high-water state only when timestamp advances | Avoids writing on every ID (100 same-ms IDs → 1 write) | If the process crashes mid-millisecond, no newer timestamp to persist — safe because all emitted IDs used the persisted timestamp or later |
 | `BIGINT PRIMARY KEY, autoincrement=False` | Fits 63-bit IDs; DB enforces uniqueness as a backstop; no sequence bypass | Extra B-tree maintenance on every insert; gaps from failed commits are expected |
 | `created_at TIMESTAMP` derived from `decode(id_)` | Row timestamp matches the ID's embedded time even if the clock changes later | `TIMESTAMP WITHOUT TIME ZONE` holds UTC-naive values; callers must know they are UTC |
-| No Redis/Kafka/Kubernetes/dashboards | Avoids infrastructure the algorithm does not need | No built-in cross-host worker ID allocation or fencing |
+| PostgreSQL `worker_leases` + `worker_fencing` | Twitter used ZooKeeper for worker IDs; a DB lease with `SELECT ... FOR UPDATE`, expiry, and monotonic fencing token demonstrates the same coordination without extra infra | Demo only: no auto-renewal loop, consensus store, or cross-service fencing contract |
+| No Redis/Kafka/Kubernetes/dashboards | Avoids infrastructure the algorithm does not need | No ZooKeeper/etcd HA coordination |
+| Mermaid (`docs/architecture.mmd` + fenced blocks) | Renders natively on GitHub and mermaid.live with zero new Python dependencies; dark/high-contrast `classDef` styling | Diagram source must be kept in sync with module layout |
 | `TestClient` for HTTP benchmark | Self-contained, zero extra services | Measures ASGI stack in-process, not TCP/Uvicorn/network |
 | Eager settings validation in `lifespan` + `SecretStr` DSN | Bad config fails at startup with JSON, never leaks DB password in `repr()` | Settings must remain valid at process start |
 | Generic logged 500s; 409 only for psycopg `23505` | Avoids exposing state paths/internal text and misclassifying other integrity errors | Operators need server logs for diagnosis; API clients get less detail |
@@ -53,11 +55,13 @@ MINI_SNOWFLAKE_DATABASE_URL="postgresql+psycopg://mini:mini@localhost:5432/mini_
   `sessionmaker` usage).
 - **PostgreSQL:** `tests/test_db_integration.py` truncates `generated_records`
   per test and verifies persisted rows, raw duplicate `INSERT` →
-  `IntegrityError`, duplicate-ID endpoint → `409`, and full BIGINT range. These
-  4 tests skip if no database is reachable at `MINI_SNOWFLAKE_DATABASE_URL`.
-- **Result:** **87 passed**, 1 harmless `StarletteDeprecationWarning`
-  (`httpx` vs `httpx2` in `TestClient`), **100% coverage** of `app/` (345
-  statements), ~7.9 s total with PostgreSQL running (83 passed, 4 skipped
+  `IntegrityError`, duplicate-ID endpoint → `409`, and full BIGINT range.
+  `tests/test_leases_integration.py` verifies lease acquire/renew/release,
+  expiry, conflicting owners, and stale fencing-token rejection. These 8 tests
+  skip if no database is reachable at `MINI_SNOWFLAKE_DATABASE_URL`.
+- **Result:** **96 passed**, 1 harmless `StarletteDeprecationWarning`
+  (`httpx` vs `httpx2` in `TestClient`), **99% coverage** of `app/` (469
+  statements), ~8 s total with PostgreSQL running (88 passed, 8 skipped
   without a database).
 
 ## Benchmark results
@@ -101,10 +105,12 @@ Interpretation:
 - **Local-disk restart state only:** `FileTimestampStore` protects one worker
   restarting on one host; no file locking between processes, no multi-host
   recovery, no durability across disk loss.
-- **Manual worker ID assignment:** no lease allocator; two active generators
-  with the same `worker_id` can collide.
-- **No leases, stale-worker detection, or fencing tokens** in downstream
-  storage.
+- **Lease/fencing is a local demo:** `app/leases.py` demonstrates DB-backed
+  allocation and fencing of PostgreSQL writes, but there is no automatic renewal
+  loop, no consensus coordinator (ZooKeeper/etcd), and no fencing contract with
+  other services. `MINI_SNOWFLAKE_WORKER_ID` can still be set manually without
+  acquiring a lease, so two manually configured processes with the same
+  `worker_id` can collide.
 - **Per-worker monotonicity only:** clock skew between hosts means IDs are not
   perfectly globally time-sortable.
 - **Rollback > 5 ms fails closed** (`503`); persistent large clock errors stop
@@ -133,14 +139,15 @@ of timezone-aware timestamps.
 
 ## Future improvements
 
-1. Database-backed worker ID lease table with renewal, expiration, and a
-   fencing token column on `generated_records`.
+1. Add an automatic lease-renewal background loop and fail generation when a
+   lease is lost (builds on the existing `worker_leases` table).
 2. Replace local-file high-water state with transactional database state (or
-   etcd) for multi-host safety.
+   etcd) for multi-host safety and enforce the fencing contract across all
+   downstream services, not only `generated_records`.
 3. Add a real end-to-end HTTP benchmark over TCP/Uvicorn using `httpx` to
    complement the in-process ASGI measurement.
 4. Simulate multiple worker processes in tests to demonstrate lease handoff
-   and fencing rejection of stale owners.
+   and fencing rejection of stale owners under real concurrency.
 5. Structured metrics/logging (rollback count, wait count, IDs/sec) and an
    epoch-migration playbook for long-lived deployments.
 6. Compare empirically with UUIDv4/UUIDv7 insert performance on PostgreSQL.

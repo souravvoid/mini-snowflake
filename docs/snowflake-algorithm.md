@@ -16,6 +16,28 @@ Every ID is a positive 63-bit integer (top bit `0`, so it fits in a signed 64-bi
 | Worker ID | 10 | `0 .. 1023` | Unique ID of the generating process |
 | Sequence | 12 | `0 .. 4095` | Counter for IDs in the same millisecond |
 
+```mermaid
+---
+config:
+  layout: dagre
+  theme: base
+  themeVariables:
+    background: "#0b1120"
+    primaryTextColor: "#f1f5f9"
+    lineColor: "#94a3b8"
+---
+flowchart LR
+    S["Sign bit 0<br/>bit 63"]
+    T["Timestamp · 41 bits<br/>bits 62..22<br/>ms since epoch"]
+    W["Worker ID · 10 bits<br/>bits 21..12<br/>0..1023"]
+    Q["Sequence · 12 bits<br/>bits 11..0<br/>0..4095"]
+    S --- T --- W --- Q
+    style S fill:#334155,stroke:#94a3b8,color:#f8fafc
+    style T fill:#064e3b,stroke:#34d399,color:#ecfdf5
+    style W fill:#4c1d95,stroke:#c084fc,color:#f5f3ff
+    style Q fill:#78350f,stroke:#fbbf24,color:#fffbeb
+```
+
 `DEFAULT_EPOCH_MS = 1_700_000_000_000` (2023-11-14T22:13:20Z). Subtracting a
 recent epoch keeps the 41-bit field usable until roughly **2093-07-21**
 (~69.7 years), instead of ~2039 if Unix epoch `0` were used directly.

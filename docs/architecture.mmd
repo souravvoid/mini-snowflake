@@ -1,0 +1,64 @@
+---
+title: Mini-Snowflake — Architecture
+config:
+  layout: dagre
+  theme: base
+  themeVariables:
+    background: "#0b1120"
+    primaryColor: "#1e293b"
+    primaryTextColor: "#f1f5f9"
+    primaryBorderColor: "#38bdf8"
+    lineColor: "#94a3b8"
+    fontFamily: "Inter, ui-sans-serif, system-ui, sans-serif"
+---
+flowchart LR
+    Client(["Client / curl / TestClient"])
+
+    subgraph API["HTTP Adapter · app/ (FastAPI)"]
+        direction TB
+        Routes["Routes<br/>/id · /ids · /id/{id}/decode<br/>/stats · /records/generate<br/>/leases/acquire|renew|release"]
+        DI["DI Singletons<br/>@lru_cache settings · generator<br/>request-scoped session"]
+        Schemas["Pydantic v2<br/>response models · validation"]
+    end
+
+    subgraph Core["Core · app/core/ (stdlib only)"]
+        direction TB
+        Gen["SnowflakeGenerator<br/>threading.Lock · 41/10/12 bits<br/>rollback ≤5 ms · decode · stats"]
+        Store["FileTimestampStore<br/>fsync + atomic os.replace<br/>high-water Unix ms"]
+    end
+
+    subgraph Coord["Coordination · app/leases.py"]
+        Leases["WorkerLeaseStore<br/>acquire / renew / release<br/>assert_fencing_allowed"]
+    end
+
+    subgraph PG["PostgreSQL 18 · migrations 0001–0003"]
+        Tables[("generated_records (BIGINT PK, fencing_token)<br/>worker_leases (worker_id PK)<br/>worker_fencing (high-water token)")]
+    end
+
+    Client --> Routes
+    Routes --> DI
+    Routes --> Schemas
+    Routes --> Gen
+    Routes --> Leases
+    DI -. "settings / DSN" .-> Gen
+    Gen -. "optional" .-> Store
+    Gen -->|"ID only — no DB call"| Schemas
+    Leases -->|"SELECT FOR UPDATE"| Tables
+    Routes -->|"insert under fencing check"| Tables
+
+    classDef adapter fill:#1e3a5f,stroke:#38bdf8,stroke-width:1.5px,color:#f0f9ff
+    classDef core fill:#064e3b,stroke:#34d399,stroke-width:1.5px,color:#ecfdf5
+    classDef coord fill:#4c1d95,stroke:#c084fc,stroke-width:1.5px,color:#f5f3ff
+    classDef data fill:#78350f,stroke:#fbbf24,stroke-width:1.5px,color:#fffbeb
+    classDef entry fill:#075985,stroke:#7dd3fc,stroke-width:1.5px,color:#f0f9ff
+
+    class Routes,DI,Schemas adapter
+    class Gen,Store core
+    class Leases coord
+    class Tables data
+    class Client entry
+
+    style API fill:#0f172a,stroke:#38bdf8,stroke-width:1px,color:#e2e8f0
+    style Core fill:#0f172a,stroke:#34d399,stroke-width:1px,color:#e2e8f0
+    style Coord fill:#0f172a,stroke:#c084fc,stroke-width:1px,color:#e2e8f0
+    style PG fill:#0f172a,stroke:#fbbf24,stroke-width:1px,color:#e2e8f0
