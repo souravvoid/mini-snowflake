@@ -35,10 +35,13 @@ Core ID generation (stdlib only)  app/core/generator.py, app/core/state.py
   ├── SnowflakeGenerator.generate() / decode() / stats()
   └── FileTimestampStore (optional local high-water timestamp)
 
-Persistence (demo only)      app/db.py, app/models.py, migrations/, docker-compose.yml
-  └── generated_records table in PostgreSQL
+Coordination adapter         app/leases.py
+  └── WorkerLeaseStore: acquire/renew/release worker ID leases, assert_fencing_allowed
 
-Tests                        tests/ (unit, API, integration, scale)
+Persistence (demo only)      app/db.py, app/models.py, migrations/, docker-compose.yml
+  └── generated_records, worker_leases, worker_fencing in PostgreSQL
+
+Tests                        tests/ (unit, API, integration, scale, leases)
 Benchmarks                   benchmarks/benchmark.py
 ```
 
@@ -74,14 +77,26 @@ duplicate IDs are possible. Uniqueness across processes depends entirely on
 assigning unique worker IDs; see [clock-handling.md](clock-handling.md) for
 lease and fencing concerns.
 
-## Worker ID assignment
+## Worker ID assignment and fencing
 
-The 10-bit worker ID allows 1024 distinct values (`0..1023`). This project
-takes `worker_id` from `MINI_SNOWFLAKE_WORKER_ID` (default `0`) and does **not**
-allocate it automatically. In a real deployment, a coordinator (a database
-lease table, ZooKeeper/etcd, or a cloud control plane) must assign and renew
-unique worker IDs, and downstream storage must fence stale owners. Those are
-deployment concerns outside this learning project.
+The 10-bit worker ID allows 1024 distinct values (`0..1023`). The app's own
+generator takes `worker_id` from `MINI_SNOWFLAKE_WORKER_ID` (default `0`), and
+`app/leases.py` demonstrates a PostgreSQL-backed coordinator:
+
+- `worker_leases(worker_id PK, owner_token, expires_at, fencing_token)` grants
+  exclusive ownership of a worker ID. `SELECT ... FOR UPDATE` serializes
+  acquisition; `fencing_token` increments on each re-acquisition after expiry.
+- `POST /leases/acquire` (201), `POST /leases/renew` (200), and
+  `POST /leases/release` (204) enforce that only the current `owner_token` can
+  renew or release. Conflicting acquisition returns `409`.
+- `worker_fencing(worker_id PK, fencing_token, owner_token)` stores the
+  high-water committed token per worker. `POST /records/generate` calls
+  `assert_fencing_allowed()` inside the insert transaction (row-locked), so an
+  insert from a stale owner or with a lower token is rejected with `409`
+  (`StaleOwnerError`) and the transaction rolls back.
+- Twitter's original Snowflake used ZooKeeper for worker-number assignment;
+  this PostgreSQL lease/fencing table is a small, database-only analogue that
+  demonstrates the same principle without adding infrastructure.
 
 ## PostgreSQL integration
 
@@ -90,9 +105,21 @@ head` applies revision `0001` to create:
 
 ```text
 generated_records
-  id         BIGINT PRIMARY KEY      -- Snowflake ID, autoincrement=False
-  created_at TIMESTAMP               -- UTC naive, derived from decode(id_).created_at
-  worker_id  INTEGER                 -- 10-bit worker ID
+  id             BIGINT PRIMARY KEY  -- Snowflake ID, autoincrement=False
+  created_at     TIMESTAMP           -- UTC naive, derived from decode(id_).created_at
+  worker_id      INTEGER             -- 10-bit worker ID
+  fencing_token  BIGINT NOT NULL     -- active lease token, default 0 for unleased demo writes
+
+worker_leases
+  worker_id      SMALLINT PRIMARY KEY
+  owner_token    TEXT NOT NULL
+  expires_at     TIMESTAMPTZ NOT NULL
+  fencing_token  BIGINT NOT NULL
+
+worker_fencing
+  worker_id      SMALLINT PRIMARY KEY
+  fencing_token  BIGINT NOT NULL
+  owner_token    TEXT NOT NULL
 ```
 
 `BIGINT` is signed 64-bit and fits our 63-bit IDs; the primary-key B-tree index

@@ -10,6 +10,7 @@ from functools import lru_cache
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from psycopg.errors import UniqueViolation
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -23,13 +24,22 @@ from app.core.generator import (
 )
 from app.core.state import FileTimestampStore, InvalidStateError
 from app.db import get_engine, get_session
-from app.models import GeneratedRecord
+from app.leases import (
+    LeaseError,
+    LeaseUnavailableError,
+    StaleOwnerError,
+    WorkerLeaseStore,
+)
+from app.models import GeneratedRecord, WorkerLease
 from app.schemas import (
     DecodedIdResponse,
     ErrorResponse,
     HealthResponse,
     IdResponse,
     IdsResponse,
+    LeaseAcquireRequest,
+    LeaseResponse,
+    LeaseTokenRequest,
     RecordResponse,
     StatsResponse,
 )
@@ -108,6 +118,26 @@ async def snowflake_error_handler(_: Request, exc: SnowflakeError) -> JSONRespon
     return JSONResponse(status_code=500, content=INTERNAL_ERROR)
 
 
+@app.exception_handler(LeaseUnavailableError)
+async def lease_unavailable_handler(
+    _: Request, exc: LeaseUnavailableError
+) -> JSONResponse:
+    logger.warning("Worker lease unavailable: %s", exc)
+    return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+
+@app.exception_handler(StaleOwnerError)
+async def stale_owner_handler(_: Request, exc: StaleOwnerError) -> JSONResponse:
+    logger.warning("Rejected stale lease owner: %s", exc)
+    return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+
+@app.exception_handler(LeaseError)
+async def lease_error_handler(_: Request, exc: LeaseError) -> JSONResponse:
+    logger.exception("Worker lease error: %s", exc)
+    return JSONResponse(status_code=500, content=INTERNAL_ERROR)
+
+
 @app.exception_handler(IntegrityError)
 async def integrity_error_handler(_: Request, exc: IntegrityError) -> JSONResponse:
     is_duplicate = isinstance(exc.orig, UniqueViolation) or (
@@ -167,21 +197,83 @@ def decode_id(
     responses={**ERROR_409, **ERROR_503, **ERROR_500},
 )
 def create_record(
+    body: LeaseTokenRequest | None = None,
     generator: SnowflakeGenerator = Depends(get_generator),
     session: Session = Depends(get_session),
 ) -> RecordResponse:
     id_ = generator.generate()
     decoded = generator.decode(id_)
+    lease = session.scalar(
+        select(WorkerLease)
+        .where(WorkerLease.worker_id == decoded.worker_id)
+        .with_for_update()
+    )
+    owner_token = body.owner_token if body else (lease.owner_token if lease else "")
+    fencing_token = lease.fencing_token if lease else 0
+    store = WorkerLeaseStore()
+    if lease is not None:
+        store.assert_fencing_allowed(
+            session, decoded.worker_id, owner_token, fencing_token
+        )
     record = GeneratedRecord(
         id=id_,
         created_at=decoded.created_at.replace(tzinfo=None),
         worker_id=decoded.worker_id,
+        fencing_token=fencing_token,
     )
     session.add(record)
     session.commit()
     return RecordResponse(
-        id=record.id, created_at=record.created_at, worker_id=record.worker_id
+        id=record.id,
+        created_at=record.created_at,
+        worker_id=record.worker_id,
+        fencing_token=record.fencing_token,
     )
+
+
+@app.post(
+    "/leases/acquire",
+    response_model=LeaseResponse,
+    status_code=201,
+    responses={**ERROR_409, **ERROR_500},
+)
+def acquire_lease(
+    body: LeaseAcquireRequest,
+    session: Session = Depends(get_session),
+) -> LeaseResponse:
+    lease = WorkerLeaseStore().acquire(session, body.worker_id)
+    return LeaseResponse(
+        worker_id=lease.worker_id,
+        owner_token=lease.owner_token,
+        expires_at=lease.expires_at,
+        fencing_token=lease.fencing_token,
+    )
+
+
+@app.post(
+    "/leases/renew", response_model=LeaseResponse, responses={**ERROR_409, **ERROR_500}
+)
+def renew_lease(
+    body: LeaseAcquireRequest,
+    owner_token: str = Query(min_length=1),
+    session: Session = Depends(get_session),
+) -> LeaseResponse:
+    lease = WorkerLeaseStore().renew(session, body.worker_id, owner_token)
+    return LeaseResponse(
+        worker_id=lease.worker_id,
+        owner_token=lease.owner_token,
+        expires_at=lease.expires_at,
+        fencing_token=lease.fencing_token,
+    )
+
+
+@app.post("/leases/release", status_code=204, responses={**ERROR_409, **ERROR_500})
+def release_lease(
+    body: LeaseAcquireRequest,
+    owner_token: str = Query(min_length=1),
+    session: Session = Depends(get_session),
+) -> None:
+    WorkerLeaseStore().release(session, body.worker_id, owner_token)
 
 
 @app.get("/stats", response_model=StatsResponse, responses=ERROR_500)

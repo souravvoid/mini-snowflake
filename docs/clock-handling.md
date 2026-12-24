@@ -89,6 +89,25 @@ safely requires infrastructure deliberately absent from this learning project:
    (e.g. reject a `generated_records` insert whose fencing token is older than
    the last committed token for that worker).
 
+### Fencing and distributed operation (demonstrated in `app/leases.py`)
+
+The project now demonstrates the allocation and fencing pieces in PostgreSQL
+without adding external infrastructure:
+
+1. `worker_leases` (PK `worker_id`) + `SELECT ... FOR UPDATE` give exclusive
+   ownership of a worker ID with a random `owner_token` and 30-second expiry.
+   Two callers racing for the same ID serialize; the loser gets `409`.
+2. When a lease expires, a new owner acquires it with `fencing_token + 1`.
+3. `worker_fencing` stores the committed high-water `(fencing_token, owner_token)`
+   per worker. Every `POST /records/generate` locks that row and rejects a stale
+   owner or lower token with `409` before inserting.
+
+This closes the stale-owner hole for PostgreSQL-backed writes: a paused process
+that resumes with an old `owner_token` can no longer insert into
+`generated_records`. It is still a **demonstration** — no automatic lease
+renewal loop, no ZooKeeper/etcd consensus, no multi-database fencing contract,
+and no cross-service authorization on `/leases/*`.
+
 Even with these controls, IDs are monotonic **per worker**, not globally:
 clock skew between hosts means a later ID from worker A can be smaller than an
 earlier ID from worker B. Do not claim perfect global ordering.

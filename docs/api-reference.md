@@ -102,28 +102,44 @@ Generate one ID and insert a `generated_records` row in one transaction. `201`:
 {
   "id": 410773771549409280,
   "created_at": "2026-12-22T10:41:38.945000",
-  "worker_id": 0
+  "worker_id": 0,
+  "fencing_token": 1
 }
 ```
 
 `created_at` is UTC naive (`TIMESTAMP WITHOUT TIME ZONE`) and derived from
-`decode(id_).created_at` so it matches the ID's embedded timestamp. If the ID
+`decode(id_).created_at` so it matches the ID's embedded timestamp.
+`fencing_token` is the active lease's token for that worker (`0` if no lease).
+Inside the insert transaction, `assert_fencing_allowed()` locks
+`worker_fencing` and rejects stale owners / lower tokens with `409`. If the ID
 already exists in `generated_records`, PostgreSQL raises a primary-key
 violation and the endpoint returns `409` with `{"detail": "record already
 exists"}`; the session closes and rolls back. The generated ID is discarded,
 not reused.
 
+### Lease endpoints
+
+| Method | Path | Body / Query | Status |
+|---|---|---|---|
+| POST | `/leases/acquire` | `{"worker_id": 0..1023}` | `201` with `{worker_id, owner_token, expires_at, fencing_token}`; `409` if currently leased |
+| POST | `/leases/renew` | body `{"worker_id": ...}`, query `?owner_token=...` | `200` with lease; `409` if expired or wrong owner |
+| POST | `/leases/release` | body `{"worker_id": ...}`, query `?owner_token=...` | `204`; `409` if wrong owner |
+
+Leases expire after 30 seconds; `fencing_token` increments each time an expired
+lease is re-acquired by a new `owner_token`. See
+[clock-handling.md](clock-handling.md#fencing-and-distributed-operation).
+
 ## Error responses
 
 All errors use FastAPI's `{"detail": ...}` shape and are documented per route
 in `/openapi.json`. Internal failures are logged server-side and return the
-generic body `{"detail": "internal server error"}`; invalid configuration
-returns `{"detail": "invalid application configuration"}`.
+generic body `{"detail": "internal server error"}`. Invalid `MINI_SNOWFLAKE_*`
+configuration fails at startup (`lifespan`).
 
 | Status | Cause |
 |---|---|
 | `422` | Invalid path/query type or `n` outside `1..100000` |
 | `400` | Invalid ID passed to `/id/{id}/decode` (negative or `>= 2**63`) |
-| `409` | PostgreSQL unique violation (`sqlstate 23505`) on `generated_records` |
+| `409` | PostgreSQL unique violation (`23505`), conflicting/stale worker lease, or stale fencing token |
 | `503` | `ClockRollbackError` or `InvalidTimestampError` (host clock problem) |
 | `500` | Corrupt state, other `SnowflakeError`, invalid config, or unexpected/unique-unrelated DB error |

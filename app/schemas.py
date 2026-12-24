@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class HealthResponse(BaseModel):
@@ -42,6 +42,22 @@ class RecordResponse(BaseModel):
     id: int
     created_at: datetime
     worker_id: int
+    fencing_token: int
+
+
+class LeaseResponse(BaseModel):
+    worker_id: int
+    owner_token: str
+    expires_at: datetime
+    fencing_token: int
+
+
+class LeaseAcquireRequest(BaseModel):
+    worker_id: int = Field(ge=0, le=1023)
+
+
+class LeaseTokenRequest(BaseModel):
+    owner_token: str = Field(min_length=1)
 
 
 class ErrorResponse(BaseModel):
