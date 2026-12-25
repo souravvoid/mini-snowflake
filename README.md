@@ -1,14 +1,29 @@
 # Mini-Snowflake
 
-A distributed, time-sortable **64-bit ID generator** in Python/FastAPI — built as
-a learning and portfolio project modelled on Twitter/X Snowflake. IDs are
-generated locally with zero database round-trips; PostgreSQL is used only for a
-persistence and worker-coordination demonstration.
+[![Tests](https://img.shields.io/badge/tests-96%20passed-brightgreen)](#verify)
+[![Coverage](https://img.shields.io/badge/coverage-99%25-brightgreen)](#verify)
+[![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](.python-version)
+[![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white)](docker-compose.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+> A Snowflake-style **64-bit ID generator** in Python/FastAPI, built to show how
+> distributed ID generation works — including the failure modes real systems hit
+> (clock rollback, restarts, and stale workers).
+
+IDs are generated locally with **zero database round-trips**; PostgreSQL is used
+only for persistence and a worker-coordination demonstration.
 
 ```text
 [ 41-bit timestamp since epoch ][ 10-bit worker ID ][ 12-bit sequence ]
 ID = (timestamp_ms << 22) | (worker_id << 12) | sequence
 ```
+
+**Jump to:** [Why this exists](#why-this-project-exists) ·
+[Architecture](#architecture) · [Quickstart](#quickstart) ·
+[Endpoints](#endpoints) · [Verify](#verify) ·
+[Limitations](#features-and-honest-limitations) ·
+[Documentation](#documentation)
 
 ## Why this project exists
 
@@ -184,9 +199,11 @@ PostgreSQL integration tests; they skip when no database is reachable (currently
 
 ## Documentation
 
+- [Documentation index](docs/README.md) · [Changelog](CHANGELOG.md)
 - [Architecture and problem statement](docs/architecture.md)
 - [Snowflake bit layout, encoding, and decoding](docs/snowflake-algorithm.md)
 - [Clock rollback, restart safety, leases, and fencing](docs/clock-handling.md)
 - [API reference](docs/api-reference.md)
 - [Design decisions, test methodology, benchmark results, security posture](docs/design-decisions.md)
+- [Proposed FastAPI structure (reference only)](docs/structure.md)
 - Engineering standard: [personal-engineering-playbook](https://github.com/souravvoid/personal-engineering-playbook)

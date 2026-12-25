@@ -200,5 +200,6 @@ demonstration store, not a dependency of ID generation.
 
 See [design-decisions.md](design-decisions.md#known-limitations) for the full
 list. In short: local-disk restart state is single-host, worker ID assignment
-is manual, clock rollback beyond 5 ms fails closed, and no multi-host
-coordination, fencing, or high-availability story is implemented.
+still relies on an externally configured `MINI_SNOWFLAKE_WORKER_ID`, leases
+have no automatic renewal loop, clock rollback beyond 5 ms fails closed, and
+there is no cross-service fencing contract or high-availability deployment.

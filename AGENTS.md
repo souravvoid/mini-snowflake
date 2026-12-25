@@ -25,4 +25,4 @@
 4. **Token efficiency:** read config + relevant files once; batch independent tool calls; no repeated full-file dumps, no long tutorials in chat, no re-explaining established phases. Write precise diffs, state exact commands and results, then stop and wait for the next gate.
 
 ## Current open state
-- Commits `2034acf` (lease/fencing) and `1af63b4` (Mermaid diagrams + portfolio README) on `master`, not yet pushed. All 96 tests pass with real PostgreSQL; 99% coverage.
+- Portfolio documentation pushed to `origin/master`: Mermaid architecture + bit-layout diagrams, README narrative with badges, docs index/maintenance rules, `CHANGELOG.md`, MIT `LICENSE`, and `docs/structure.md` reference layout. Interactive HTML explainer was built, verified, then intentionally removed at user request. All 96 tests pass with real PostgreSQL; 99% coverage.
